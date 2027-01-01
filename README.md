@@ -1,4 +1,4 @@
-# Bookish
+# Bookish `only 10 MB`
 
 Offline billing, accounting, GST and stock for Windows. Open source, written in Rust.
 
