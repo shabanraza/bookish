@@ -1,10 +1,10 @@
-# Brukoo
+# Bookish
 
 Offline billing, accounting, GST and stock for Windows. Open source, written in Rust.
 
-**[Download for Windows](https://github.com/shabanraza/brukoo/releases/latest)**
+**[Download for Windows](https://github.com/shabanraza/bookish/releases/latest)**
 
-Brukoo is an early version. It is not a complete ERP: read [Not there yet](#not-there-yet) before relying on it, keep backups, and have an accountant check GST figures before filing.
+Bookish is an early version. It is not a complete ERP: read [Not there yet](#not-there-yet) before relying on it, keep backups, and have an accountant check GST figures before filing.
 
 ![Sales voucher](docs/sales.png)
 
@@ -23,7 +23,7 @@ Your data stays on your computer.
 
 ## Install
 
-1. Open the [latest release](https://github.com/shabanraza/brukoo/releases/latest) and download `Brukoo.exe`.
+1. Open the [latest release](https://github.com/shabanraza/bookish/releases/latest) and download `Bookish.exe`.
 2. Double-click it. There is no installer and nothing else to install.
 3. The program is not code-signed, so Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**, only if you downloaded it from this page.
 
@@ -31,7 +31,7 @@ First start: press **N**, enter the company name, state and GSTIN, then **F2**. 
 
 ## Where your data is
 
-`Documents\Brukoo`, one `.db` file per company. Nothing is sent anywhere. Set `BRUKOO_DIR` to use another folder. If you used the app while it was called Easy Accounting, your companies stay in `Documents\Easy Accounting` and are found there.
+`Documents\Bookish`, one `.db` file per company. Nothing is sent anywhere. Set `BOOKISH_DIR` to use another folder. If you used the app while it was called Easy Accounting, your companies stay in `Documents\Easy Accounting` and are found there.
 
 - `Backups`: checked copies made from Administration > Company > Backup Data, and when you close a company or the app. Press **B** on the company list to choose one. Restoring makes a separate company file, so it never overwrites the current one.
 - Administration > Configuration > Backup Configuration sets a folder for each weekday (for example a USB drive) and whether to ask when closing. If a folder cannot be used that day, the backup goes to `Backups` and the app says so. Old backups are never deleted, and folders you used earlier are still searched when you restore. On a new computer, copy a backup file into `Backups` to restore it.
@@ -125,7 +125,7 @@ You need [Rust](https://rustup.rs) and a C compiler (SQLite is built from source
 cargo build --release
 ```
 
-The program is `target/release/Brukoo.exe`.
+The program is `target/release/Bookish.exe`.
 
 Run the tests with:
 
@@ -139,4 +139,4 @@ Bug reports and pull requests are welcome. Add a test that fails without your ch
 
 ## License
 
-[MIT](LICENSE). Licences of the libraries and fonts built into the program are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Brukoo is not affiliated with any other accounting product.
+[MIT](LICENSE). Licences of the libraries and fonts built into the program are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). Bookish is not affiliated with any other accounting product.

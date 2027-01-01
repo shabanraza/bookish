@@ -1,9 +1,9 @@
-use brukoo::db::{Account, AltUnit, Db, Item, Level};
-use brukoo::reports::Master;
-use brukoo::ui::{menu::{Act, Op}, Cmd};
-use brukoo::reports::{self, Filter, Report};
-use brukoo::ui::{forms, sheet::*, App, Screen};
-use brukoo::voucher::{self, VType};
+use bookish::db::{Account, AltUnit, Db, Item, Level};
+use bookish::reports::Master;
+use bookish::ui::{menu::{Act, Op}, Cmd};
+use bookish::reports::{self, Filter, Report};
+use bookish::ui::{forms, sheet::*, App, Screen};
+use bookish::voucher::{self, VType};
 use eframe::egui::{self, Event, Key, Modifiers, RawInput};
 
 struct Drive {
@@ -25,7 +25,7 @@ impl Drive {
     fn new() -> Drive {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("brukoo-ui-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("bookish-ui-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut app = App::new(dir.clone(), chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()).unwrap();
         app.quiet = true;
@@ -260,7 +260,7 @@ fn a_saved_bill_opens_for_change_and_deletes_only_on_yes() {
 
 #[test]
 fn every_menu_entry_opens_without_an_error() {
-    use brukoo::ui::menu::{self, Act};
+    use bookish::ui::menu::{self, Act};
     let mut d = Drive::company();
     d.party("sample customer", "sundry d");
     d.party("main bank", "bank acc");
@@ -277,7 +277,7 @@ fn every_menu_entry_opens_without_an_error() {
             }
             d.app.msg.clear();
             d.app.stack.clear();
-            d.app.run(vec![brukoo::ui::Cmd::Act(a)]);
+            d.app.run(vec![bookish::ui::Cmd::Act(a)]);
             d.frame(vec![], Modifiers::NONE);
             assert!(!d.app.stack.is_empty() && d.app.msg.is_empty(), "{}: {}", node.name, d.app.msg);
             if matches!(a, Act::Report(_)) {
@@ -331,8 +331,8 @@ fn the_menu_never_opens_an_entry_that_is_switched_off() {
 
 #[test]
 fn a_voucher_series_is_made_and_used_by_keyboard() {
-    use brukoo::reports::Master;
-    use brukoo::ui::{menu::{Act, Op}, Cmd};
+    use bookish::reports::Master;
+    use bookish::ui::{menu::{Act, Op}, Cmd};
     let mut d = Drive::company();
     d.party("sample customer", "sundry d");
     d.item();
@@ -387,7 +387,7 @@ fn a_voucher_series_is_made_and_used_by_keyboard() {
 
 #[test]
 fn tax_categories_are_added_from_an_item_and_changed_in_bulk() {
-    use brukoo::ui::{menu::Act, Cmd};
+    use bookish::ui::{menu::Act, Cmd};
     let mut d = Drive::company();
     d.press(Key::F2, Modifiers::ALT);
     d.fill(&["sample item", "", "", "", "pcs", "10", "1000"]);
@@ -427,7 +427,7 @@ fn tax_categories_are_added_from_an_item_and_changed_in_bulk() {
 
 #[test]
 fn a_print_setting_changed_by_keyboard_shows_on_the_printed_bill() {
-    use brukoo::ui::menu::Act;
+    use bookish::ui::menu::Act;
     let mut d = Drive::company();
     d.party("sample customer", "sundry d");
     d.item();
@@ -435,7 +435,7 @@ fn a_print_setting_changed_by_keyboard_shows_on_the_printed_bill() {
     let mut c = db.company().unwrap();
     c.gstin = "09AAACH7409R1ZZ".into();
     db.save_company(&c).unwrap();
-    d.app.run(vec![brukoo::ui::Cmd::Act(Act::InvoiceSetup)]);
+    d.app.run(vec![bookish::ui::Cmd::Act(Act::InvoiceSetup)]);
     d.frame(vec![], Modifiers::NONE);
     assert_eq!((d.sheet().what.clone(), d.at().as_str()), (What::InvoiceSetup, "inv_title"));
     d.fill(&["retail invoice", "2"]);
@@ -471,7 +471,7 @@ fn a_saved_receipt_prints_a_slip_with_alt_p_and_asks_nothing_on_save() {
 
 #[test]
 fn pasting_a_saved_voucher_shows_the_series_and_next_number() {
-    use brukoo::db::{Rules, Series};
+    use bookish::db::{Rules, Series};
     let mut d = Drive::company();
     d.party("sample customer", "sundry d");
     d.item();
@@ -517,12 +517,12 @@ fn a_copied_bill_cannot_be_pasted_into_another_company() {
     d.sale();
     d.key(Key::F12);
     let path = std::fs::read_dir(&d.dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "db")).unwrap();
-    d.app.run(vec![brukoo::ui::Cmd::OpenCompany(path)]);
+    d.app.run(vec![bookish::ui::Cmd::OpenCompany(path)]);
     assert!(d.dialog().contains("not saved"), "{}", d.dialog());
     d.key(Key::N);
     assert!(!d.app.stack.is_empty());
     let path = d.app.db.as_ref().unwrap().path.clone();
-    d.app.run(vec![brukoo::ui::Cmd::OpenCompany(path)]);
+    d.app.run(vec![bookish::ui::Cmd::OpenCompany(path)]);
     d.key(Key::Y);
     d.press(Key::F8, Modifiers::ALT);
     d.press(Key::F12, Modifiers::ALT);
@@ -637,7 +637,7 @@ fn a_bill_with_no_rounding_needed_still_saves() {
 
 #[test]
 fn restore_lists_backups_and_restores_the_chosen_one_more_than_once() {
-    use brukoo::ui::{menu::Act, Cmd, View};
+    use bookish::ui::{menu::Act, Cmd, View};
     let mut d = Drive::company();
     let list = |d: &Drive| match d.app.stack.last() {
         Some(Screen::Tab(t)) => (t.view, t.table.rows.iter().map(|r| r.cells.clone()).collect::<Vec<_>>()),
@@ -677,9 +677,9 @@ fn restore_lists_backups_and_restores_the_chosen_one_more_than_once() {
 
 #[test]
 fn an_indian_script_font_is_added_after_the_usual_fonts_and_a_bad_one_is_ignored() {
-    use brukoo::ui::fonts;
+    use bookish::ui::fonts;
     use eframe::egui::{FontDefinitions, FontFamily, FontId};
-    let dir = std::env::temp_dir().join(format!("brukoo-fonts-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("bookish-fonts-{}", std::process::id()));
     assert_eq!(fonts::definitions(&dir), FontDefinitions::default());
     std::fs::create_dir_all(dir.join("Fonts")).unwrap();
     std::fs::write(dir.join("Fonts/Nirmala.ttc"), "not a font").unwrap();
@@ -869,7 +869,7 @@ fn the_balance_sheet_stock_answer_is_remembered_without_an_audit_entry() {
 
 #[test]
 fn the_shortcut_screen_lists_every_working_key() {
-    let keys: Vec<&str> = brukoo::ui::KEYS.iter().flat_map(|c| c.iter().map(|k| k.0)).collect();
+    let keys: Vec<&str> = bookish::ui::KEYS.iter().flat_map(|c| c.iter().map(|k| k.0)).collect();
     for k in ["Enter / Tab", "Shift + Tab", "Arrow keys", "Esc", "Home / End / Backspace", "Delete", "Y / N", "F4", "Alt + F12", "Backspace", "N", "B", "R", "E", "P", "F2", "F3", "F9", "Left / Right"] {
         assert!(keys.contains(&k), "{k} is missing from {keys:?}");
     }
@@ -997,7 +997,7 @@ fn an_adjusted_advance_stays_on_the_bill_when_its_date_moves() {
     let cash = db.sys_account("cash").unwrap();
     let on = |n| chrono::NaiveDate::from_ymd_opt(2026, 4, n).unwrap();
     let e = |account_id, amount| voucher::Entry { account_id, amount, note: String::new() };
-    let adv = brukoo::db::BillRef { party_id: party, side: -1, number: "ADV".into(), date: on(5), due: None, amount: 20_000 };
+    let adv = bookish::db::BillRef { party_id: party, side: -1, number: "ADV".into(), date: on(5), due: None, amount: 20_000 };
     voucher::save(db, &voucher::Draft { entries: vec![e(cash, 20_000), e(party, -20_000)], new_refs: vec![adv], ..voucher::Draft::new(VType::Receipt, on(5)) }).unwrap();
     let id = voucher::pending_bills(db, party, VType::Purchase, 0, on(6)).unwrap()[0].id;
     let mut s = d.sheet().clone();
@@ -1013,7 +1013,7 @@ fn import_checks_the_file_then_saves_after_a_backup() {
     let mut d = Drive::company();
     let p = d.dir.join("parties.csv");
     std::fs::write(&p, "Name,Group,Opening Balance\nRavi,Sundry Debtors,100\nMill,Sundry Creditors,50 Cr\n").unwrap();
-    d.app.run(vec![brukoo::ui::Cmd::Act(brukoo::ui::menu::Act::Import(false))]);
+    d.app.run(vec![bookish::ui::Cmd::Act(bookish::ui::menu::Act::Import(false))]);
     assert_eq!(d.at(), "file");
     d.key(Key::F2);
     assert!(d.app.msg.contains("Choose the file first"), "{}", d.app.msg);
@@ -1033,7 +1033,7 @@ fn import_checks_the_file_then_saves_after_a_backup() {
     assert!(d.app.dlg.is_none() && d.app.msg.contains("checked again"), "{}", d.app.msg);
     let q = d.dir.join("other.csv");
     std::fs::write(&q, "Name,Group\nOther,Sundry Debtors\n").unwrap();
-    d.app.run(vec![brukoo::ui::Cmd::Act(brukoo::ui::menu::Act::Import(false))]);
+    d.app.run(vec![bookish::ui::Cmd::Act(bookish::ui::menu::Act::Import(false))]);
     d.text(&q.to_string_lossy());
     d.key(Key::F2);
     assert!(matches!(d.app.stack.last(), Some(Screen::Tab(t)) if t.table.rows[0].cells[2] == "Other"), "{}", d.app.msg);
@@ -1089,9 +1089,9 @@ impl Drive {
     }
     fn open(&mut self, r: Report) {
         self.app.stack.clear();
-        self.app.run(vec![brukoo::ui::Cmd::Act(brukoo::ui::menu::Act::Report(r))]);
+        self.app.run(vec![bookish::ui::Cmd::Act(bookish::ui::menu::Act::Report(r))]);
     }
-    fn tab(&self) -> &brukoo::ui::Tab {
+    fn tab(&self) -> &bookish::ui::Tab {
         match self.app.stack.last() {
             Some(Screen::Tab(t)) => t,
             _ => panic!("no list on top; message: {}", self.app.msg),
@@ -1142,15 +1142,15 @@ fn old_cheques_are_entered_in_two_boxes_before_a_bank_is_saved() {
     assert_eq!(voucher::balance(db, bank, 0).unwrap(), 0);
     d.key(Key::Escape);
     d.key(Key::Enter);
-    let key = brukoo::bank::Key::Old(d.app.db.as_ref().unwrap().old_cheques(bank).unwrap()[0].id);
-    brukoo::bank::clear(d.app.db.as_mut().unwrap(), key, Some(april(2)), false).unwrap();
-    d.app.run(vec![brukoo::ui::Cmd::Push(Screen::Sheet(Box::new(forms::master_sheet(d.app.db.as_ref().unwrap(), brukoo::reports::Master::Account, bank).unwrap())))]);
+    let key = bookish::bank::Key::Old(d.app.db.as_ref().unwrap().old_cheques(bank).unwrap()[0].id);
+    bookish::bank::clear(d.app.db.as_mut().unwrap(), key, Some(april(2)), false).unwrap();
+    d.app.run(vec![bookish::ui::Cmd::Push(Screen::Sheet(Box::new(forms::master_sheet(d.app.db.as_ref().unwrap(), bookish::reports::Master::Account, bank).unwrap())))]);
     d.key(Key::F12);
     d.key(Key::F2);
     d.key(Key::F2);
     d.key(Key::F2);
     d.key(Key::Enter);
-    assert!(brukoo::bank::book(d.app.db.as_ref().unwrap(), bank).unwrap().iter().any(|i| i.cleared == Some(april(2))), "{}", d.app.msg);
+    assert!(bookish::bank::book(d.app.db.as_ref().unwrap(), bank).unwrap().iter().any(|i| i.cleared == Some(april(2))), "{}", d.app.msg);
     d.app.stack.clear();
     d.press(Key::F1, Modifiers::ALT);
     d.press(Key::F12, Modifiers::ALT);
@@ -1159,7 +1159,7 @@ fn old_cheques_are_entered_in_two_boxes_before_a_bank_is_saved() {
 
 #[test]
 fn the_bank_menu_sits_under_display_in_order() {
-    let nodes = brukoo::ui::menu::parse(brukoo::ui::menu::SECTIONS[2].1).unwrap();
+    let nodes = bookish::ui::menu::parse(bookish::ui::menu::SECTIONS[2].1).unwrap();
     let at = nodes.iter().position(|n| n.name == "Bank Reconciliation").unwrap();
     assert_eq!((nodes[at].depth, nodes[at].flag, nodes[at - 1].name.as_str(), nodes[at - 2].name.as_str()), (0, "brs", "As per Income Tax Act", "Depreciation Chart"));
     let names: Vec<&str> = nodes[at + 1..at + 7].iter().map(|n| n.name.as_str()).collect();
@@ -1196,7 +1196,7 @@ fn choosing_a_bank_moves_the_uncleared_list_back_to_its_oldest_entry() {
     d.party("other bank", "cash-in");
     let db = d.app.db.as_mut().unwrap();
     let group_id = db.bank_groups().unwrap()[0];
-    db.save_account(&brukoo::db::Account { name: "Second bank".into(), group_id, ..Default::default() }).unwrap();
+    db.save_account(&bookish::db::Account { name: "Second bank".into(), group_id, ..Default::default() }).unwrap();
     d.open(Report::BankUncleared);
     assert_eq!((d.sheet().text("account"), d.sheet().text("from")), ("", "01-04-2026"));
     d.fill(&["main"]);
@@ -1211,9 +1211,9 @@ fn an_earlier_status_date_brings_back_the_oldest_entry_then_open() {
     let mut d = Drive::banked();
     let db = d.app.db.as_mut().unwrap();
     let main = db.accounts().unwrap().into_iter().find(|a| a.name == "Main bank").unwrap().id;
-    let old: Vec<_> = brukoo::bank::book(db, main).unwrap().into_iter().filter(|i| i.vtype.is_none()).map(|i| i.key).collect();
+    let old: Vec<_> = bookish::bank::book(db, main).unwrap().into_iter().filter(|i| i.vtype.is_none()).map(|i| i.key).collect();
     for k in old {
-        brukoo::bank::clear(db, k, Some(april(10)), false).unwrap();
+        bookish::bank::clear(db, k, Some(april(10)), false).unwrap();
     }
     d.open(Report::BankUncleared);
     assert_eq!(d.sheet().text("from"), "01-04-2026");
@@ -1335,8 +1335,8 @@ impl Drive {
     fn backups_in(&self, f: &str) -> usize {
         std::fs::read_dir(self.dir.join(f)).map_or(0, |x| x.count())
     }
-    fn plan(&self, change: impl Fn(&mut brukoo::backup::Plan)) {
-        let mut p = brukoo::backup::Plan::default();
+    fn plan(&self, change: impl Fn(&mut bookish::backup::Plan)) {
+        let mut p = bookish::backup::Plan::default();
         change(&mut p);
         p.save(&self.dir).unwrap();
     }
@@ -1346,7 +1346,7 @@ impl Drive {
     }
     fn exit(&mut self) {
         self.app.stack.clear();
-        self.app.run(vec![brukoo::ui::Cmd::Ask(brukoo::ui::Dialog { title: "Exit ?".into(), text: String::new(), btns: vec![("Yes", brukoo::ui::Do::Exit)], sel: 0 })]);
+        self.app.run(vec![bookish::ui::Cmd::Ask(bookish::ui::Dialog { title: "Exit ?".into(), text: String::new(), btns: vec![("Yes", bookish::ui::Do::Exit)], sel: 0 })]);
         self.key(Key::Y);
     }
 }
@@ -1397,15 +1397,15 @@ fn the_window_cross_warns_about_unsaved_work_then_asks_for_a_backup() {
 fn opening_another_company_backs_up_the_one_being_closed() {
     let mut d = Drive::company();
     let first = d.app.db.as_ref().unwrap().path.clone();
-    let c = brukoo::db::Company { name: "Second co".into(), state: "09".into(), books_from: april(1), ..Default::default() };
+    let c = bookish::db::Company { name: "Second co".into(), state: "09".into(), books_from: april(1), ..Default::default() };
     let second = d.dir.join("Second co.db");
     drop(Db::create(&second, &c).unwrap());
-    d.app.run(vec![brukoo::ui::Cmd::OpenCompany(first.clone())]);
+    d.app.run(vec![bookish::ui::Cmd::OpenCompany(first.clone())]);
     assert!(d.app.dlg.is_none(), "opening the same company again asks nothing");
-    d.app.run(vec![brukoo::ui::Cmd::OpenCompany(second.clone())]);
+    d.app.run(vec![bookish::ui::Cmd::OpenCompany(second.clone())]);
     d.key(Key::Escape);
     assert_eq!(d.app.db.as_ref().unwrap().path, first);
-    d.app.run(vec![brukoo::ui::Cmd::OpenCompany(second.clone())]);
+    d.app.run(vec![bookish::ui::Cmd::OpenCompany(second.clone())]);
     d.key(Key::Y);
     assert_eq!(d.app.db.as_ref().unwrap().path, second);
     assert_eq!(d.app.msg, "Backup saved. Second co is open");
@@ -1442,7 +1442,7 @@ fn a_folder_that_cannot_be_used_falls_back_and_says_so() {
 
 #[test]
 fn backup_settings_are_kept_and_their_folders_are_offered_for_restore() {
-    use brukoo::{backup::{Plan, DAYS}, ui::{menu::Act, Cmd, View}};
+    use bookish::{backup::{Plan, DAYS}, ui::{menu::Act, Cmd, View}};
     let mut d = Drive::company();
     let usb = d.dir.join("usb").display().to_string();
     d.app.run(vec![Cmd::Act(Act::BackupSetup)]);
@@ -1498,7 +1498,7 @@ fn backup_settings_are_kept_and_their_folders_are_offered_for_restore() {
 
 #[test]
 fn closing_warns_about_half_typed_text_and_a_first_company_but_not_about_reports() {
-    use brukoo::ui::{menu::Act, Cmd};
+    use bookish::ui::{menu::Act, Cmd};
     let mut d = Drive::company();
     d.press(Key::F1, Modifiers::ALT);
     d.text("long name");
@@ -1527,7 +1527,7 @@ fn closing_warns_about_half_typed_text_and_a_first_company_but_not_about_reports
 
 #[test]
 fn the_restore_list_names_folders_it_could_not_open_and_remembers_old_ones() {
-    use brukoo::ui::{menu::Act, Cmd};
+    use bookish::ui::{menu::Act, Cmd};
     let mut d = Drive::company();
     d.every_day("usb");
     d.app.run(vec![Cmd::Act(Act::Backup)]);
@@ -1637,7 +1637,7 @@ fn nothing_changes_while_alternate_units_are_off() {
     assert_eq!(d.sheet().grids[0].cols[2].2, K::Show);
     d.key(Key::Escape);
     d.key(Key::Enter);
-    d.app.run(vec![brukoo::ui::Cmd::Act(brukoo::ui::menu::Act::Report(Report::StockStatus))]);
+    d.app.run(vec![bookish::ui::Cmd::Act(bookish::ui::menu::Act::Report(Report::StockStatus))]);
     assert!(d.sheet().f("units").is_none());
 }
 
@@ -1646,7 +1646,7 @@ fn stock_status_can_be_shown_as_dozens_and_pieces() {
     let mut d = Drive::company();
     d.alternate_units();
     d.pen();
-    d.app.run(vec![brukoo::ui::Cmd::Act(brukoo::ui::menu::Act::Report(Report::StockStatus))]);
+    d.app.run(vec![bookish::ui::Cmd::Act(bookish::ui::menu::Act::Report(Report::StockStatus))]);
     d.frame(vec![], Modifiers::NONE);
     assert!(d.sheet().f("compound").unwrap().off);
     d.fill(&["", "both", "y"]);
@@ -1723,7 +1723,7 @@ fn a_click_on_the_page_closes_the_menu_and_counts() {
 
 #[test]
 fn yes_no_fields_change_with_a_second_click_and_shaky_clicks_count() {
-    use brukoo::ui::{menu::Act, Cmd};
+    use bookish::ui::{menu::Act, Cmd};
     let mut d = Drive::company();
     d.app.run(vec![Cmd::Act(Act::Options)]);
     d.frame(vec![], Modifiers::NONE);
@@ -2012,7 +2012,7 @@ fn no_text_is_cut_when_windows_makes_everything_larger() {
 }
 
 fn no_text_is_cut(scale: f32) {
-    use brukoo::ui::{menu::{self, Act}, Cmd};
+    use bookish::ui::{menu::{self, Act}, Cmd};
     let mut d = Drive::company();
     d.party("shree ganesh traders and suppliers meerut", "sundry d");
     d.party("main supplier", "sundry c");
@@ -2024,7 +2024,7 @@ fn no_text_is_cut(scale: f32) {
     }
     assert!(d.app.msg.contains("saved"), "{}", d.dialog());
     d.app.db.as_mut().unwrap().set_options(&["quotation", "orders", "challan", "godown", "brs", "altunit", "pricelist_sale", "pricelist_purc"].map(|k| (k.to_string(), true))).unwrap();
-    brukoo::ui::fonts::install(&d.ctx);
+    bookish::ui::fonts::install(&d.ctx);
     d.size = egui::vec2(1000.0, 660.0);
     d.ctx.set_pixels_per_point(scale);
     let mut seen = vec![];
@@ -2094,7 +2094,7 @@ fn no_text_is_cut(scale: f32) {
 
 #[test]
 fn the_window_is_always_full_size() {
-    let w = brukoo::ui::window();
+    let w = bookish::ui::window();
     assert_eq!(w.inner_size, None, "a starting size wins over full screen when the app opens");
     assert_eq!(w.maximized, Some(true));
     assert_ne!(w.maximize_button, Some(false), "without its button Windows stretches the full-size window under the taskbar");
@@ -2493,7 +2493,7 @@ fn the_price_list_opens_from_the_printing_menu() {
 
 #[test]
 fn a_bom_for_loose_pieces_uses_exactly_their_share() {
-    use brukoo::db::{AltUnit, Bom, Item};
+    use bookish::db::{AltUnit, Bom, Item};
     let mut d = Drive::company();
     d.alternate_units();
     let db = d.app.db.as_mut().unwrap();
@@ -2516,7 +2516,7 @@ fn a_bom_for_loose_pieces_uses_exactly_their_share() {
 
 #[test]
 fn a_new_piece_price_keeps_the_dozen_prices_while_alternate_units_are_off() {
-    use brukoo::{db::{AltUnit, Item, ON_BOTH}, reports::Master};
+    use bookish::{db::{AltUnit, Item, ON_BOTH}, reports::Master};
     let mut d = Drive::company();
     d.alternate_units();
     let db = d.app.db.as_mut().unwrap();
@@ -3863,7 +3863,7 @@ fn a_receipt_without_a_number_suggests_no_reference() {
     d.saved_bill();
     let db = d.app.db.as_mut().unwrap();
     let mut main = forms::main_series(db, -1 - VType::ALL.iter().position(|v| *v == VType::Receipt).unwrap() as i64).unwrap();
-    main.rules = brukoo::db::Rules { kind: 1, repeat: 2, blank: 2 };
+    main.rules = bookish::db::Rules { kind: 1, repeat: 2, blank: 2 };
     db.save_series(&main).unwrap();
     d.press(Key::F6, Modifiers::ALT);
     d.fill(&["", "", "cash", "", "sample c", "300"]);
@@ -4199,7 +4199,7 @@ impl Drive {
         d.size = egui::vec2(1366.0, 1400.0);
         d.frame(vec![], Modifiers::NONE);
         let db = d.app.db.as_mut().unwrap();
-        let grocery = db.save_simple(brukoo::db::Simple::ItemGroup, 0, "Grocery").unwrap();
+        let grocery = db.save_simple(bookish::db::Simple::ItemGroup, 0, "Grocery").unwrap();
         let groups = db.groups().unwrap();
         let group = |n: &str| groups.iter().find(|g| g.name == n).unwrap().id;
         let (debtors, creditors) = (group("Sundry Debtors"), group("Sundry Creditors"));
@@ -4321,7 +4321,7 @@ fn an_analysis_form_is_answered_with_the_mouse() {
 
 #[test]
 fn the_analysis_menus_list_the_forms_in_order_and_ask_for_the_alternate_unit_only_when_it_is_on() {
-    use brukoo::ui::menu;
+    use bookish::ui::menu;
     let nodes: Vec<menu::Node> = menu::SECTIONS.iter().flat_map(|(_, b)| menu::parse(b).unwrap()).collect();
     for section in ["Sales Analysis", "Purchase Analysis"] {
         let at = nodes.iter().position(|n| n.name == section).unwrap();
@@ -4415,7 +4415,7 @@ fn the_audit_trail_box_ends_no_earlier_than_today() {
 impl Drive {
     fn open_report_box(&mut self, r: Report) {
         self.app.stack.clear();
-        self.app.run(vec![brukoo::ui::Cmd::Act(brukoo::ui::menu::Act::Report(r))]);
+        self.app.run(vec![bookish::ui::Cmd::Act(bookish::ui::menu::Act::Report(r))]);
     }
 }
 
@@ -4493,7 +4493,7 @@ fn ageing_for_all_accounts_by_click_opens_the_pending_bills_and_the_voucher() {
     let heads: Vec<&str> = d.tab().table.columns.iter().map(|c| c.0).collect();
     assert_eq!(heads, ["Account", "( 0 - 30 ) Days", "( 31 - 60 ) Days", "( 61 - 90 ) Days", "( 91 - 120 ) Days", "( 121 - 150 ) Days", "(>=151) Days", "Total Amt."]);
     assert!(d.sees("Sample c") && d.sees("Total"));
-    let due = brukoo::money::money(d.pending("Sample c").iter().sum());
+    let due = bookish::money::money(d.pending("Sample c").iter().sum());
     assert_eq!(d.column(0), ["Sample c", "Total"]);
     assert_eq!((d.column(1), d.column(2), d.column(7)), (vec![due.clone(), due.clone()], vec![String::new(); 2], vec![due.clone(), due.clone()]));
     d.key(Key::Home);
@@ -4583,7 +4583,7 @@ impl Drive {
     fn batch_rows(&self) -> Vec<(String, i64)> {
         let db = self.app.db.as_ref().unwrap();
         let item = db.items().unwrap()[0].id;
-        brukoo::batch::stock(db, item, 0, chrono::NaiveDate::MAX).unwrap().into_iter().map(|b| (b.no, brukoo::money::whole(b.fine) / 1000)).collect()
+        bookish::batch::stock(db, item, 0, chrono::NaiveDate::MAX).unwrap().into_iter().map(|b| (b.no, bookish::money::whole(b.fine) / 1000)).collect()
     }
 }
 
@@ -4802,7 +4802,7 @@ impl Drive {
     fn serials(&self) -> Vec<String> {
         let db = self.app.db.as_ref().unwrap();
         let item = db.items().unwrap()[0].id;
-        brukoo::serial::available(db, item, 0, chrono::NaiveDate::MAX).unwrap().into_iter().map(|x| x.0).collect()
+        bookish::serial::available(db, item, 0, chrono::NaiveDate::MAX).unwrap().into_iter().map(|x| x.0).collect()
     }
     fn column_of_box(&self) -> Vec<String> {
         self.sheet().grids[0].rows.iter().map(|r| r.c[0].t.clone()).collect()
@@ -5048,21 +5048,21 @@ fn serial_reports_are_reached_by_click_and_drill_down() {
 }
 
 #[test]
-fn the_app_is_called_brukoo() {
+fn the_app_is_called_bookish() {
     let mut d = Drive::company();
-    assert!(d.sees("Brukoo") && !d.sees("Easy Accounting"), "{:?}", d.shown());
-    assert_eq!(brukoo::ui::window().title.as_deref(), Some("Brukoo"));
+    assert!(d.sees("Bookish") && !d.sees("Easy Accounting"), "{:?}", d.shown());
+    assert_eq!(bookish::ui::window().title.as_deref(), Some("Bookish"));
 }
 
 #[test]
 fn companies_made_under_the_old_name_are_still_found() {
-    let home = std::env::temp_dir().join(format!("brukoo-home-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("bookish-home-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let docs = home.join("Documents");
-    assert_eq!(brukoo::ui::data_dir_in(&home), docs.join("Brukoo"));
+    assert_eq!(bookish::ui::data_dir_in(&home), docs.join("Bookish"));
     std::fs::create_dir_all(docs.join("Easy Accounting")).unwrap();
-    assert_eq!(brukoo::ui::data_dir_in(&home), docs.join("Easy Accounting"));
-    std::fs::create_dir_all(docs.join("Brukoo")).unwrap();
-    assert_eq!(brukoo::ui::data_dir_in(&home), docs.join("Brukoo"));
+    assert_eq!(bookish::ui::data_dir_in(&home), docs.join("Easy Accounting"));
+    std::fs::create_dir_all(docs.join("Bookish")).unwrap();
+    assert_eq!(bookish::ui::data_dir_in(&home), docs.join("Bookish"));
     std::fs::remove_dir_all(&home).unwrap();
 }

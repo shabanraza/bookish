@@ -863,7 +863,7 @@ impl App {
 
     fn ask_exit(&self) -> Dialog {
         let lost = self.unsaved();
-        ask("Exit ?", if lost { "What you entered is not saved. Do you want to exit Brukoo ?" } else { "Do you want to exit Brukoo ?" }, Do::Exit, !lost)
+        ask("Exit ?", if lost { "What you entered is not saved. Do you want to exit Bookish ?" } else { "Do you want to exit Bookish ?" }, Do::Exit, !lost)
     }
 
     fn close(&mut self, next: Option<PathBuf>) -> Res<()> {
@@ -2466,7 +2466,7 @@ impl App {
         egui::TopBottomPanel::top("top").exact_height(38.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(4.0)).show(ctx, |ui| {
             ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
             ui.horizontal_centered(|ui| {
-                ui.label(white("Brukoo").strong());
+                ui.label(white("Bookish").strong());
                 let r = ui.add_sized([88.0, 30.0], egui::Button::new(white("      Menu")).fill(if self.menu_open { TITLE } else { BAR }).stroke((1.0, Color32::WHITE)));
                 sheet::hover(ui, &r);
                 icons::draw(ui, Rect::from_min_size(r.rect.min + egui::vec2(8.0, 6.0), egui::vec2(18.0, 18.0)), icons::BARS, Color32::WHITE);
@@ -2649,7 +2649,7 @@ impl App {
         let Some(base) = base else {
             ui.vertical_centered(|ui| {
                 ui.add_space(area.height() * 0.3);
-                ui.label(RichText::new("Brukoo").size(34.0).color(BAR).strong());
+                ui.label(RichText::new("Bookish").size(34.0).color(BAR).strong());
                 ui.label(RichText::new("Pick an entry from the menu, or press F1 for the shortcut keys").size(15.0));
             });
             return;
@@ -3243,11 +3243,11 @@ impl eframe::App for App {
 }
 
 pub fn window() -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default().with_title("Brukoo").with_min_inner_size([1000.0, 660.0]).with_maximized(true)
+    egui::ViewportBuilder::default().with_title("Bookish").with_min_inner_size([1000.0, 660.0]).with_maximized(true)
 }
 
 pub fn data_dir() -> PathBuf {
-    match std::env::var_os("BRUKOO_DIR") {
+    match std::env::var_os("BOOKISH_DIR") {
         Some(d) => PathBuf::from(d),
         None => data_dir_in(Path::new(&std::env::var_os("USERPROFILE").unwrap_or_default())),
     }
@@ -3255,6 +3255,6 @@ pub fn data_dir() -> PathBuf {
 
 pub fn data_dir_in(home: &Path) -> PathBuf {
     let docs = home.join("Documents");
-    let (now, before) = (docs.join("Brukoo"), docs.join("Easy Accounting"));
+    let (now, before) = (docs.join("Bookish"), docs.join("Easy Accounting"));
     if !now.exists() && before.exists() { before } else { now }
 }

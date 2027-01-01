@@ -1,4 +1,4 @@
-use brukoo::ui::{fonts, menu, App, Cmd};
+use bookish::ui::{fonts, menu, App, Cmd};
 use eframe::egui::{self, Event, Key, Modifiers};
 use std::io::Write;
 
@@ -101,7 +101,7 @@ fn main() {
     let mut app = App::new(out.join("data"), chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()).unwrap();
     app.quiet = true;
     let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([1240.0, 700.0]).with_active(false).with_taskbar(false).with_position([-4000.0, 0.0]), ..Default::default() };
-    eframe::run_native("Brukoo (pictures)", options, Box::new(|cc| {
+    eframe::run_native("Bookish (pictures)", options, Box::new(|cc| {
         cc.egui_ctx.set_theme(egui::Theme::Light);
         fonts::install(&cc.egui_ctx);
         Ok(Box::new(Shots { app, steps, n: 0, wait: 0, out }))

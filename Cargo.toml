@@ -1,18 +1,18 @@
 [package]
-name = "brukoo"
+name = "bookish"
 version = "0.1.0"
 edition = "2021"
-description = "Brukoo: offline billing, accounts, GST and stock"
+description = "Bookish: offline billing, accounts, GST and stock"
 publish = false
 license = "MIT"
-repository = "https://github.com/shabanraza/brukoo"
+repository = "https://github.com/shabanraza/bookish"
 
 [lib]
-name = "brukoo"
+name = "bookish"
 path = "src/lib.rs"
 
 [[bin]]
-name = "Brukoo"
+name = "Bookish"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,9 +1,9 @@
 use chrono::NaiveDate;
-use brukoo::db::*;
-use brukoo::reports::{self, Filter, Report};
-use brukoo::ui::forms;
-use brukoo::voucher::*;
-use brukoo::{alarms, analysis, bank, money, print};
+use bookish::db::*;
+use bookish::reports::{self, Filter, Report};
+use bookish::ui::forms;
+use bookish::voucher::*;
+use bookish::{alarms, analysis, bank, money, print};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1225,7 +1225,7 @@ fn stock_levels_count_all_godowns_dozens_and_the_bill_being_changed() {
     t.db.save_item(&pen).unwrap();
     let left = |t: &T| money::whole(stock_all(&t.db, pen.id, 0).unwrap());
     let have = left(&t);
-    let shop = t.db.save_simple(brukoo::db::Simple::Godown, 0, "Shop").unwrap();
+    let shop = t.db.save_simple(bookish::db::Simple::Godown, 0, "Shop").unwrap();
     let mut mv = bill(VType::StockTransfer, 2, 0, vec![line(pen.id, 5, 0)]);
     mv.godown2_id = shop;
     t.save(&mv);
@@ -1292,7 +1292,7 @@ fn traded() -> (T, i64, i64) {
     (t, c, a)
 }
 
-fn profit(t: &T, r: Report, account: i64, item: i64, o: brukoo::profit::Options) -> reports::Table {
+fn profit(t: &T, r: Report, account: i64, item: i64, o: bookish::profit::Options) -> reports::Table {
     reports::run(&t.db, r, &Filter { from: day(2026, 4, 1), to: day(2026, 4, 30), account, item, stock: true, bank: Default::default(), show: Default::default(), prices: Default::default(), numbers: Default::default(), profit: o, analysis: Default::default() }).unwrap()
 }
 
@@ -1307,7 +1307,7 @@ fn bill_wise_profit_takes_each_sale_at_that_days_average() {
     assert_eq!(heads(&plain), "Date|Vch No.|Account|Sales Amt.|Cost Amt.|Profit/Loss|Profit %");
     assert_eq!(lines_of(&plain), ["01-04-2026|1/2026-27|Ravi|1,215.00|900.00|315.00|35.00", "Total|||1,215.00|900.00|315.00|", "||Average GP Ratio : 25.93 %||||"]);
     assert!(plain.period.contains("Voucher Series : All"), "{}", plain.period);
-    let all = profit(&t, Report::ProfitBills, 0, 0, brukoo::profit::Options { returns: true, details: true, ..Default::default() });
+    let all = profit(&t, Report::ProfitBills, 0, 0, bookish::profit::Options { returns: true, details: true, ..Default::default() });
     assert_eq!(heads(&all), "Date|Type|Vch No.|Account|Item|Qty.|Unit|Sales Amt.|Cost Amt.|Profit/Loss|Profit %");
     let rows = lines_of(&all);
     assert!(rows[0].starts_with("01-04-2026|Sale|1/2026-27|Ravi|Soap|9|") && rows[0].ends_with("|1,215.00|900.00|315.00|35.00"), "{rows:?}");
@@ -1327,7 +1327,7 @@ fn an_item_twice_on_a_bill_is_one_row_and_only_cost_changing_sundries_move_sales
     let mut d = bill(VType::Sales, 1, c, vec![line(a, 2, 150), line(a, 3, 150)]);
     d.sundries = vec![(t.sundry("Discount").id, -5_000), (t.sundry("Freight & Forwarding Charges").id, 2_000)];
     t.save(&d);
-    let r = profit(&t, Report::ProfitBills, 0, 0, brukoo::profit::Options { details: true, ..Default::default() });
+    let r = profit(&t, Report::ProfitBills, 0, 0, bookish::profit::Options { details: true, ..Default::default() });
     assert!(lines_of(&r)[0].contains("|Soap|5|") && lines_of(&r)[0].ends_with("|700.00|500.00|200.00|40.00"), "{:?}", lines_of(&r));
     assert_eq!(lines_of(&r).len(), 3);
 }
@@ -1336,7 +1336,7 @@ fn an_item_twice_on_a_bill_is_one_row_and_only_cost_changing_sundries_move_sales
 fn party_wise_and_item_wise_profit_agree_with_the_bills() {
     let (mut t, c, a) = traded();
     t.account("Idle", "Sundry Debtors", "09", "");
-    let with = brukoo::profit::Options { returns: true, ..Default::default() };
+    let with = bookish::profit::Options { returns: true, ..Default::default() };
     let parties = profit(&t, Report::ProfitParties, 0, 0, with.clone());
     assert_eq!((heads(&parties).as_str(), lines_of(&parties)), ("Account|Profit/Loss(Amt.)", vec!["Ravi|401.74".into(), "Total|401.74".into()]));
     assert_eq!(parties.rows[0].link, reports::Link::Party(c));
@@ -1344,7 +1344,7 @@ fn party_wise_and_item_wise_profit_agree_with_the_bills() {
     assert_eq!(heads(&items), "Item Details|Opening Amt.|Amt. In|Amt. Out|Closing Amt|Gross Profit|GP Ratio");
     assert_eq!(lines_of(&items), ["Soap|1,000.00|5,135.00|1,215.00|5,321.74|401.74|33.07", "Total|1,000.00|5,135.00|1,215.00|5,321.74|401.74|", "Average GP Ratio : 33.07 %||||||"]);
     assert_eq!(items.rows[0].link, reports::Link::Item(a));
-    let q = profit(&t, Report::ProfitItems, 0, 0, brukoo::profit::Options { qty: true, ..Default::default() });
+    let q = profit(&t, Report::ProfitItems, 0, 0, bookish::profit::Options { qty: true, ..Default::default() });
     assert_eq!(heads(&q), "Item Details|Opening Qty.|Opening Amt.|Qty. In|Amt. In|Qty. Out|Amt. Out|Closing Qty.|Closing Amt|Gross Profit|GP Ratio");
     assert!(lines_of(&q)[0].starts_with("Soap|10|1,000.00|23|5,135.00|9|1,215.00|24|5,321.74|401.74"), "{:?}", lines_of(&q));
     let plain = profit(&t, Report::ProfitSold, 0, 0, Default::default());
@@ -1363,7 +1363,7 @@ fn party_wise_and_item_wise_profit_agree_with_the_bills() {
 fn profit_can_be_kept_to_one_group_and_made_goods_add_no_profit() {
     let (mut t, _, _) = traded();
     let group = |t: &T, n: &str| t.db.groups().unwrap().iter().find(|g| g.name == n).unwrap().id;
-    let grouped = brukoo::profit::Options { group: true, ..Default::default() };
+    let grouped = bookish::profit::Options { group: true, ..Default::default() };
     assert_eq!(profit(&t, Report::ProfitParties, group(&t, "Sundry Debtors"), 0, grouped.clone()).rows[0].cells[0], "Ravi");
     assert!(profit(&t, Report::ProfitParties, group(&t, "Sundry Creditors"), 0, grouped.clone()).rows.iter().all(|r| r.cells[0] != "Ravi"));
     assert_eq!(profit(&t, Report::ProfitSold, 1, 0, grouped.clone()).rows[0].cells[0], "Soap");
@@ -1415,7 +1415,7 @@ fn a_return_counts_under_the_series_of_the_bill_it_came_from() {
     let sale = t.save(&d);
     let back = convert(&t.db, sale, VType::SalesReturn, day(2026, 4, 3)).unwrap();
     t.save(&back);
-    let of = |t: &T, series| lines_of(&profit(t, Report::ProfitBills, 0, 0, brukoo::profit::Options { returns: true, series: Some(series), ..Default::default() })).len();
+    let of = |t: &T, series| lines_of(&profit(t, Report::ProfitBills, 0, 0, bookish::profit::Options { returns: true, series: Some(series), ..Default::default() })).len();
     assert_eq!((of(&t, retail), of(&t, 0)), (4, 2));
 }
 
@@ -1573,7 +1573,7 @@ fn analysis_columns_unmoved_rows_and_names_follow_the_answers() {
     assert_eq!((titles(&x)[2], lines_of(&x)), ("Sale Qty.", vec!["Oil|Pcs.|1".to_string(), "Rice|Pcs.|5".into(), "Total|Pcs.|6".into()]));
     let x = run(column(analysis::Column::Returns));
     assert_eq!((titles(&x)[2], lines_of(&x)), ("Sale Return Qty.", vec!["Rice|Pcs.|1".to_string(), "Total|Pcs.|1".into()]));
-    let x = run(analysis::Options { unmoved: true, items: brukoo::profit::NameAs::Print, ..Default::default() });
+    let x = run(analysis::Options { unmoved: true, items: bookish::profit::NameAs::Print, ..Default::default() });
     assert_eq!(lines_of(&x), ["Oil print|Pcs.|1", "Rice print|Pcs.|4", "Salt print|Pcs.|0", "Total|Pcs.|5"]);
     let x = analysis_of(&d.t, Report::SalesItemGroupParties, 0, d.grocery, analysis::Options { unmoved: true, ..Default::default() });
     assert_eq!(x.rows.iter().map(|r| r.cells[0].as_str()).collect::<Vec<_>>(), ["Asha", "Mill", "Ravi", "Zed", "Total"]);
@@ -1809,7 +1809,7 @@ fn ageing_total_of_each_party_equals_its_pending_bills() {
     assert_eq!(rows.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), ["Asha", "Ravi", "Total"]);
     let one = plain(aged(&t, Report::AgeingReceivable, c, Default::default()));
     assert_eq!(one.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), ["Ravi", "Total"]);
-    let named = reports::Ageing { group: Some(sub), name: brukoo::profit::NameAs::Alias, mobile: true, ..Default::default() };
+    let named = reports::Ageing { group: Some(sub), name: bookish::profit::NameAs::Alias, mobile: true, ..Default::default() };
     let grouped = plain(aged(&t, Report::AgeingReceivable, 0, named));
     assert_eq!(grouped.iter().map(|r| r[0].as_str()).collect::<Vec<_>>(), ["Zed", "Total"]);
     assert_eq!((grouped[0][1].as_str(), grouped[0][2].as_str()), ("98", "118.00"));
@@ -1854,7 +1854,7 @@ fn a_bill_paid_by_the_status_date_is_not_aged_even_after_the_ending_date() {
     assert_eq!(reports::oldest_bill(&t.db, true).unwrap(), Some(day(2026, 1, 15)), "a paid bill still sets how far back an earlier ending date reaches");
 }
 
-use brukoo::batch::{self, Batch};
+use bookish::batch::{self, Batch};
 
 fn lot(no: &str, qty: i64, mfg: u32, exp: Option<NaiveDate>) -> Batch {
     Batch { no: no.into(), qty: qty * 1000, mfg: Some(day(2026, 4, mfg)), exp: exp.or(Some(day(2026, 12, 31))), picked: false }
@@ -2086,7 +2086,7 @@ fn batch_stock_is_headed_by_the_period_and_by_the_item_when_opened() {
     assert_eq!(head(true), "Item : Syrup    From 01-04-2026 to 30-04-2026    Batches Status as on : 30-04-2026");
 }
 
-use brukoo::serial;
+use bookish::serial;
 
 fn texts_of(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
 fn numbered(v: VType, d: u32, party: i64, item: i64, list: &[&str]) -> Draft {

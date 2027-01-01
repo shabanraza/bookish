@@ -1,9 +1,9 @@
 use chrono::NaiveDate;
-use brukoo::{alarms, money};
-use brukoo::db::*;
-use brukoo::reports::{self, Filter, Report};
-use brukoo::voucher::*;
-use brukoo::ui::forms;
+use bookish::{alarms, money};
+use bookish::db::*;
+use bookish::reports::{self, Filter, Report};
+use bookish::voucher::*;
+use bookish::ui::forms;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -88,7 +88,7 @@ fn gst_splits_by_place_and_inclusive_adds_back() {
         let l = Line { rate, disc: 333, ..l.clone() };
         for inter in [true, false] {
             let a = line_amounts(&l, true, inter);
-            assert_eq!(a.taxable + a.tax(), rate - brukoo::money::mul_div(rate, 333, 10_000));
+            assert_eq!(a.taxable + a.tax(), rate - bookish::money::mul_div(rate, 333, 10_000));
             assert_eq!(a.cgst, a.sgst);
         }
     }
@@ -193,7 +193,7 @@ fn every_report_and_print_runs_and_matches_width() {
     }
     let l = reports::run(&t.db, Report::Ledger, &f).unwrap();
     assert_eq!(l.rows[1].cells[3..], ["Sales", "236.00", "", "236.00 Dr"]);
-    let h = brukoo::print::invoice(&t.db, s).unwrap();
+    let h = bookish::print::invoice(&t.db, s).unwrap();
     assert!(h.contains("236.00") && !h.contains("<script>"));
 }
 
@@ -297,7 +297,7 @@ fn an_older_company_file_is_copied_then_upgraded_with_its_data() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("old.db");
-    let company = brukoo::db::Company { name: "Old".into(), state: "09".into(), books_from: chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(), ..Default::default() };
+    let company = bookish::db::Company { name: "Old".into(), state: "09".into(), books_from: chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(), ..Default::default() };
     let db = Db::create(&path, &company).unwrap();
     db.conn.execute_batch("INSERT INTO item(name,group_id,unit_id,tax,extra) VALUES('A',1,1,1200,''),('B',1,1,0,'Tax Category'||char(9)||'Exempt'),('C',1,1,1800,'Item Description'||char(9)||'Exempt');
         ALTER TABLE voucher DROP COLUMN series_id; DROP TABLE voucher_series; DROP TABLE clearing; DROP TABLE old_cheque; DROP TABLE ref_adj; DROP TABLE bill_ref; ALTER TABLE item DROP COLUMN tax_category_id; DROP TABLE tax_category; ALTER TABLE bill_sundry DROP COLUMN before_tax; ALTER TABLE sundry DROP COLUMN before_tax; ALTER TABLE item DROP COLUMN alt_unit_id; ALTER TABLE item DROP COLUMN factor; ALTER TABLE item DROP COLUMN con_type; ALTER TABLE item DROP COLUMN sale_on; ALTER TABLE item DROP COLUMN purc_on; ALTER TABLE item DROP COLUMN alt_sale; ALTER TABLE item DROP COLUMN alt_min; ALTER TABLE item DROP COLUMN alt_purc; ALTER TABLE item DROP COLUMN def_sale; ALTER TABLE item DROP COLUMN def_purc; ALTER TABLE voucher_item DROP COLUMN qty_x; ALTER TABLE voucher_item DROP COLUMN unit_id; ALTER TABLE voucher_item DROP COLUMN typed; ALTER TABLE voucher_item DROP COLUMN num; ALTER TABLE voucher_item DROP COLUMN den; ALTER TABLE stock DROP COLUMN physical_x; ALTER TABLE stock DROP COLUMN book_x; ALTER TABLE stock DROP COLUMN cost_x; ALTER TABLE item DROP COLUMN min_level; DROP TABLE price_level; PRAGMA user_version=1;").unwrap();
@@ -524,7 +524,7 @@ fn gst_summary_tells_exempt_from_nil_rated() {
 
 #[test]
 fn the_last_none_category_stays() {
-    let c = brukoo::db::Company { name: "T".into(), state: "09".into(), books_from: chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(), ..Default::default() };
+    let c = bookish::db::Company { name: "T".into(), state: "09".into(), books_from: chrono::NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(), ..Default::default() };
     let mut db = Db::create(std::path::Path::new(":memory:"), &c).unwrap();
     let id = db.tax_categories().unwrap().iter().find(|t| t.kind == "none").unwrap().id;
     assert!(db.delete_other("tax_category", id).is_err());
@@ -870,7 +870,7 @@ fn a_cancelled_voucher_gives_everything_back_and_keeps_its_number() {
     assert_eq!(sold(&mut t, 0, on).1, "2/2025-26");
     let e = save(&mut t.db, &d).unwrap_err();
     assert!(e.contains("Alt + X"), "{e}");
-    assert!(brukoo::print::voucher(&t.db, id).unwrap_err().contains("cancelled"));
+    assert!(bookish::print::voucher(&t.db, id).unwrap_err().contains("cancelled"));
     let n: i64 = t.db.conn.query_row("SELECT count(*) FROM audit WHERE action='Cancel' AND detail LIKE '%not needed%'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
 }

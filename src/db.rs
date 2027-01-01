@@ -862,11 +862,11 @@ impl Db {
         let v: i64 = db
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(|_| "This is not a Brukoo company file".to_string())?;
+            .map_err(|_| "This is not a Bookish company file".to_string())?;
         match v {
             VERSION => {}
             1..VERSION => db.upgrade(v, keep_copy)?,
-            _ => return Err("This file was not made by this version of Brukoo".into()),
+            _ => return Err("This file was not made by this version of Bookish".into()),
         }
         db.company()?;
         Ok(db)
@@ -1691,7 +1691,7 @@ impl Db {
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(e2s)?;
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(e2s)?;
         if !(1..=VERSION).contains(&v) {
-            return Err("This file was not made by this version of Brukoo".into());
+            return Err("This file was not made by this version of Bookish".into());
         }
         c.query_row("SELECT value FROM meta WHERE key='name'", [], |r| r.get(0)).map_err(e2s)
     }

@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
-use brukoo::db::*;
-use brukoo::{print, qr};
-use brukoo::voucher::*;
+use bookish::db::*;
+use bookish::{print, qr};
+use bookish::voucher::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 

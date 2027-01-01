@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
-use brukoo::db::*;
-use brukoo::import::{self, Kind, Outcome};
-use brukoo::xlsx::{self, Page, Row};
+use bookish::db::*;
+use bookish::import::{self, Kind, Outcome};
+use bookish::xlsx::{self, Page, Row};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
