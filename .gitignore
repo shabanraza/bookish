@@ -1,0 +1,9 @@
+/target
+*.db
+*.db-wal
+*.db-shm
+/HANDOFF.md
+/MENU-NOTES.md
+/COVERAGE.md
+/CHECKLIST.md
+/screenshot.png

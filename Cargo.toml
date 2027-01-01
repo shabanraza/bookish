@@ -1,0 +1,29 @@
+[package]
+name = "brukoo"
+version = "0.1.0"
+edition = "2021"
+description = "Brukoo: offline billing, accounts, GST and stock"
+publish = false
+license = "MIT"
+repository = "https://github.com/shabanraza/brukoo"
+
+[lib]
+name = "brukoo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "Brukoo"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
+miniz_oxide = { version = "0.8", features = ["with-alloc"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[profile.dev.package."*"]
+opt-level = 1
