@@ -2,6 +2,8 @@
 
 Offline billing, accounting, GST and stock for Windows. Open source, written in Rust.
 
+Keyboard-first offline software, made for fast entry without reaching for the mouse. It is early: see [Not there yet](#not-there-yet) for what it cannot do.
+
 **[Download for Windows](https://github.com/shabanraza/bookish/releases/latest)**
 
 Bookish is an early version. It is not a complete ERP: read [Not there yet](#not-there-yet) before relying on it, keep backups, and have an accountant check GST figures before filing.
@@ -20,6 +22,13 @@ Bookish is an early version. It is not a complete ERP: read [Not there yet](#not
 Your data stays on your computer.
 
 ![Menu](docs/menu.png)
+
+## Small and quick
+
+- One program file of about 10 MB, with no installer.
+- The window appears in under a quarter of a second, and the app uses about 160 MB of memory just after starting.
+
+Measured on version 0.1.0 with no company open, over 7 starts on a laptop with an Intel Core i5-1155G7 and 8 GB of RAM. Your computer may differ.
 
 ## Install
 
