@@ -1775,7 +1775,7 @@ fn the_menu_slides_over_the_page_and_its_state_is_remembered() {
     let both = Modifiers { ctrl: true, alt: true, command: true, ..Modifiers::NONE };
     let mut d = Drive::company();
     assert!(d.app.menu_shown());
-    d.click(130.0, 19.0);
+    d.tap("Menu");
     assert!(!d.app.menu_shown(), "the button hides it");
     let again = App::new(d.dir.clone(), april(1)).unwrap();
     drop(again);
@@ -5065,4 +5065,61 @@ fn companies_made_under_the_old_name_are_still_found() {
     std::fs::create_dir_all(docs.join("Bookish")).unwrap();
     assert_eq!(bookish::ui::data_dir_in(&home), docs.join("Bookish"));
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+fn header(d: &mut Drive) -> (egui::Rect, Vec<(String, egui::Rect)>) {
+    let top: Vec<(String, egui::Rect)> = d.texts().into_iter().filter(|x| x.1.center().y < 38.0 && !x.0.is_empty()).map(|x| (x.0, x.1)).collect();
+    let name = top.iter().find(|x| x.0 == "Bookish").expect("the name is in the header").1;
+    (name, top.into_iter().filter(|x| x.0 != "Bookish").collect())
+}
+
+#[test]
+fn the_name_sits_in_the_middle_of_the_header() {
+    let mut d = Drive::company();
+    let (name, _) = header(&mut d);
+    assert!((name.center().x - 683.0).abs() < 3.0, "{name:?}");
+    d.press(Key::F8, Modifiers::ALT);
+    let (name, _) = header(&mut d);
+    assert!((name.center().x - 683.0).abs() < 3.0, "{name:?}");
+}
+
+#[test]
+fn the_name_never_covers_a_header_button_in_a_small_window() {
+    use bookish::ui::{menu::{self, Act}, Cmd};
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.item();
+    d.saved_bill();
+    d.size = egui::vec2(1000.0, 660.0);
+    let mut bad = vec![];
+    let mut check = |d: &mut Drive, at: String| {
+        d.frame(vec![], Modifiers::NONE);
+        let (name, rest) = header(d);
+        for (t, r) in rest {
+            if r.expand(8.0).intersects(name) {
+                bad.push(format!("{at}: {t}"));
+            }
+        }
+    };
+    d.press(Key::F8, Modifiers::ALT);
+    d.listed();
+    d.key(Key::Enter);
+    d.frame(vec![], Modifiers::NONE);
+    assert!(d.sees("Cancel - [X]"));
+    check(&mut d, "saved bill".into());
+    for act in menu::SECTIONS.iter().flat_map(|s| menu::parse(s.1).unwrap()).filter_map(|n| n.act) {
+        if matches!(act, Act::Planned | Act::Backup) {
+            continue;
+        }
+        d.app.stack.clear();
+        d.app.dlg = None;
+        d.app.run(vec![Cmd::Act(act)]);
+        d.app.dlg = None;
+        check(&mut d, format!("{act:?}"));
+        if matches!(act, Act::Report(_)) && matches!(d.app.stack.last(), Some(Screen::Sheet(_))) {
+            d.done();
+            check(&mut d, format!("{act:?} list"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }

@@ -2466,7 +2466,6 @@ impl App {
         egui::TopBottomPanel::top("top").exact_height(38.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(4.0)).show(ctx, |ui| {
             ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
             ui.horizontal_centered(|ui| {
-                ui.label(white("Bookish").strong());
                 let r = ui.add_sized([88.0, 30.0], egui::Button::new(white("      Menu")).fill(if self.menu_open { TITLE } else { BAR }).stroke((1.0, Color32::WHITE)));
                 sheet::hover(ui, &r);
                 icons::draw(ui, Rect::from_min_size(r.rect.min + egui::vec2(8.0, 6.0), egui::vec2(18.0, 18.0)), icons::BARS, Color32::WHITE);
@@ -2494,6 +2493,11 @@ impl App {
                             press = Some(*k);
                         }
                     }
+                    let free = ui.available_rect_before_wrap();
+                    let name = ui.painter().layout_no_wrap("Bookish".into(), egui::FontId::proportional(13.0), Color32::WHITE);
+                    let (w, h) = (name.size().x, name.size().y);
+                    let x = (ctx.screen_rect().center().x - w / 2.0).min(free.right() - 8.0 - w).max(free.left() + 8.0);
+                    ui.painter().galley(egui::pos2(x, free.center().y - h / 2.0), name, Color32::WHITE);
                 });
             });
         });
