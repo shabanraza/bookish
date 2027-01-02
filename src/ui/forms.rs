@@ -72,7 +72,7 @@ pub fn voucher_sheet(db: &Db, v: VType, date: NaiveDate) -> Res<Sheet> {
         Kind::Stock if v == VType::StockTransfer => grids.push(item_grid("", 94.0, 13)),
         Kind::Stock => {
             if v != VType::StockJournal {
-                head.push(Fld::new("bom", "BOM Name", K::Pick(Src::Bom)).at(524.0, 0.0, 74.0, 200.0));
+                head.push(Fld::new("bom", "BOM Name", K::Pick(Src::Bom)).at(516.0, 0.0, 82.0, 200.0));
             }
             grids.push(item_grid("Items Generated", 92.0, 6));
             grids.push(item_grid("Items Consumed", 290.0, 6));
@@ -2665,14 +2665,14 @@ pub fn fifo_fields(upto: NaiveDate, one: bool) -> Vec<Fld> {
         vec![on, Fld::new("show", "Account to be shown by", K::Pick(fixed(&SHOWN_AS))).pick(1, SHOWN_AS[0])]
     };
     for (n, f) in head.iter_mut().enumerate() {
-        f.at = (14.0, 8.0 + n as f32 * 26.0, 250.0, 300.0);
+        f.at = (14.0, 8.0 + n as f32 * 26.0, 340.0, 300.0);
     }
     head
 }
 
 pub fn fifo_group_fields(upto: NaiveDate) -> Vec<Fld> {
     let mut on = Fld::new("to", "Party Group Status as on", K::Date).val(money::show_date(upto));
-    on.at = (14.0, 8.0, 250.0, 300.0);
+    on.at = (14.0, 8.0, 340.0, 300.0);
     vec![on]
 }
 
@@ -2701,7 +2701,7 @@ pub fn add_who(db: &Db, s: &mut Sheet, r: Report, choice: i64) -> Res<()> {
     };
     s.head.insert(0, field);
     for (n, f) in s.head.iter_mut().enumerate() {
-        f.at = (14.0, 8.0 + n as f32 * 26.0, 250.0, 300.0);
+        f.at = (14.0, 8.0 + n as f32 * 26.0, 340.0, 300.0);
     }
     s.start(Some(db), String::new())
 }
@@ -2754,7 +2754,7 @@ pub fn add_group(db: &Db, s: &mut Sheet, r: Report) -> Res<()> {
     s.head.insert(0, Fld::new("account", "Select Group", K::Pick(src)).pick(first.0, first.1));
     s.head.push(hidden("group", "Y"));
     for (n, f) in s.head.iter_mut().filter(|f| !f.off).enumerate() {
-        f.at = (14.0, 8.0 + n as f32 * 26.0, 250.0, 300.0);
+        f.at = (14.0, 8.0 + n as f32 * 26.0, 340.0, 300.0);
     }
     s.start(Some(db), String::new())
 }
@@ -3379,7 +3379,7 @@ pub fn batch_fields(db: &Db, r: Report, who: i64, detail: i64, range: bool, from
     head.extend([one("itemshow", "Item to be shown by", &SHOWN_AS), one("unit", "Report to be shown in", &["Main Unit"]), Fld::new("values", "Show Value of Batches", K::YesNo).val("N")]);
     head.extend([hidden("who", who.to_string()), hidden("detail", if detail == 1 { "Y" } else { "N" }), hidden("range", if range { "Y" } else { "N" })]);
     for (n, f) in head.iter_mut().filter(|f| !f.off).enumerate() {
-        f.at = (14.0, 8.0 + n as f32 * 26.0, 250.0, 300.0);
+        f.at = (14.0, 8.0 + n as f32 * 26.0, 340.0, 300.0);
     }
     Ok(head)
 }

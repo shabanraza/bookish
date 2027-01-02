@@ -1669,13 +1669,14 @@ impl Drive {
     }
     fn click_cell(&mut self, row: usize, col: usize) {
         let g = &self.sheet().grids[0];
-        let x = g.at.0 + 36.0 + g.cols[..col].iter().map(|c| c.1).sum::<f32>() + 20.0;
-        let y = g.at.1 + if g.title.is_empty() { 0.0 } else { ROW } + ROW * (row as f32 + 1.5);
-        let left = SIDE;
-        self.click(left + 12.0 + x, self.body_top() + 28.0 + y);
+        let (num, x) = (g.num, 36.0 + g.cols[..col].iter().map(|c| c.1).sum::<f32>() + 20.0);
+        let head = self.rect_of_first(num);
+        let first = self.texts().into_iter().filter(|t| t.0 == "1" && (t.1.left() - head.left()).abs() < 3.0 && t.1.top() > head.bottom()).map(|t| t.1.center().y).fold(f32::MAX, f32::min);
+        let pitch = first - head.center().y;
+        self.click(head.left() - 4.0 + x, first + pitch * row as f32);
     }
-    fn body_top(&self) -> f32 {
-        58.0
+    fn rect_of_first(&mut self, name: &str) -> egui::Rect {
+        self.texts().into_iter().find(|t| t.0 == name).unwrap_or_else(|| panic!("{name} is not on the screen")).1
     }
 }
 
@@ -1717,8 +1718,7 @@ fn a_click_on_the_page_closes_the_menu_and_counts() {
     d.press(Key::F8, Modifiers::ALT);
     d.frame(vec![], Modifiers::NONE);
     d.click(130.0, 19.0);
-    let on_page = egui::pos2(SIDE + 12.0 + 60.0, 58.0 + 28.0 + d.sheet().grids[0].at.1 + ROW * 1.5);
-    d.click(on_page.x, on_page.y);
+    d.click_cell(0, 0);
     assert_eq!((d.at().as_str(), d.sheet().edit.is_some()), ("0:0:0", true), "{}", d.app.msg);
     d.text("sam");
     assert_eq!(d.sheet().edit.as_deref(), Some("sam"), "typing goes to the field, not the menu");
@@ -1731,7 +1731,8 @@ fn yes_no_fields_change_with_a_second_click_and_shaky_clicks_count() {
     d.app.run(vec![Cmd::Act(Act::Options)]);
     d.frame(vec![], Modifiers::NONE);
     let f = d.sheet().head[1].clone();
-    let p = egui::pos2(SIDE + 12.0 + f.at.0 + f.at.2 + 10.0, 58.0 + 28.0 + f.at.1 + 10.0);
+    let label = d.rect_of(&f.label);
+    let p = egui::pos2(label.left() - 4.0 + f.at.2 + 10.0, label.center().y);
     d.click(p.x, p.y);
     assert_eq!((d.at().as_str(), d.sheet().text(f.key)), (f.key, "N"));
     d.click(p.x, p.y);
@@ -1847,6 +1848,9 @@ impl Drive {
         false
     }
     fn tap(&mut self, name: &str) {
+        if name == "Menu" && !self.sees("Menu") {
+            return self.press(Key::M, Modifiers::CTRL | Modifiers::ALT);
+        }
         if self.app.menu_shown() {
             self.scrolled_to(name);
         }
@@ -6423,17 +6427,17 @@ fn sidebar_rows_have_room() {
 }
 
 #[test]
-fn a_problem_is_shown_in_the_middle_of_the_screen_until_the_next_key() {
+fn a_problem_is_shown_at_the_top_centre_until_the_next_key() {
     let mut d = Drive::new();
     d.press(Key::F8, Modifiers::ALT);
     let msg = d.app.msg.clone();
     assert!(!msg.is_empty());
     d.wait(8);
-    let at = d.spot(&msg);
+    let at = d.spot("Open or create a company first.");
     let mid = d.middle_of_content();
-    assert!((at.x - mid.x).abs() < 40.0 && (at.y - mid.y).abs() < 120.0, "{at:?} {mid:?}");
+    assert!((at.x - mid.x).abs() < 180.0 && at.y < d.size.y * 0.25, "{at:?} {mid:?}");
     d.key(Key::ArrowDown);
-    assert!(!d.sees(&msg));
+    assert!(!d.sees("Open or create a company first."));
 }
 
 #[test]
@@ -6454,6 +6458,42 @@ fn the_main_colour_is_teal() {
 }
 
 impl Drive {
+    fn painted(&mut self) -> Vec<egui::Shape> {
+        fn walk(s: egui::Shape, out: &mut Vec<egui::Shape>) {
+            match s {
+                egui::Shape::Vec(v) => v.into_iter().for_each(|s| walk(s, out)),
+                s => out.push(s),
+            }
+        }
+        let input = RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)), focused: true, ..Default::default() };
+        let app = &mut self.app;
+        let mut out = vec![];
+        for s in self.ctx.run(input, |c| app.ui(c)).shapes {
+            walk(s.shape, &mut out);
+        }
+        out
+    }
+    fn section(&mut self, name: &str) -> egui::text::TextFormat {
+        let found = self.painted().into_iter().rev().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text().trim() == name => {
+                let mut f = t.galley.job.sections[0].format.clone();
+                if let Some(c) = t.override_text_color {
+                    f.color = c;
+                } else if f.color == egui::Color32::PLACEHOLDER {
+                    f.color = t.fallback_color;
+                }
+                Some(f)
+            }
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("{name} is not on the screen"))
+    }
+    fn font_of(&mut self, name: &str) -> f32 {
+        self.section(name).font_id.size
+    }
+    fn font_colour(&mut self, name: &str) -> egui::Color32 {
+        self.section(name).color
+    }
     fn rect_of(&mut self, name: &str) -> egui::Rect {
         self.texts().into_iter().rev().find(|t| t.0 == name).unwrap_or_else(|| panic!("{name} is not on the screen")).1
     }
@@ -6478,7 +6518,7 @@ fn a_form_has_its_title_and_buttons_in_line_with_its_fields() {
     let head = d.sheet().head.clone();
     let left = head.iter().map(|f| f.at.0).fold(f32::MAX, f32::min);
     let right = head.iter().map(|f| f.at.0 + f.at.2 + f.at.3).fold(0.0, f32::max);
-    let mid = SIDE + 12.0 + (left + right) / 2.0;
+    let mid = d.rect_of("Name").left() - 4.0 + (left + right) / 2.0 - left;
     let title = d.spot("Add Account");
     let (save, quit) = (d.spot("Save (F2)"), d.spot("Quit (Esc)"));
     assert!((title.x - mid).abs() < 20.0, "title {title:?} fields {mid}");
@@ -6523,8 +6563,147 @@ fn the_home_screen_lists_the_daily_entries_and_their_keys() {
 }
 
 #[test]
-fn a_saved_message_does_not_cover_the_work() {
+fn a_saved_message_shows_at_the_top_too() {
     let mut d = Drive::company();
     let at = d.spot("Test traders is open");
-    assert!(at.y > d.size.y * 0.75, "{at:?}");
+    assert!(at.y < d.size.y * 0.25, "{at:?}");
+}
+
+fn journal_on(size: egui::Vec2) -> Drive {
+    let mut d = Drive::company();
+    d.size = size;
+    d.press(Key::F8, Modifiers::ALT);
+    d.wait(1);
+    d
+}
+
+#[test]
+fn a_tall_screen_gives_voucher_rows_more_room() {
+    let mut d = journal_on(egui::vec2(1920.0, 1080.0));
+    let pitch = d.rect_of("2").center().y - d.rect_of("1").center().y;
+    assert!(pitch >= 5.0 * 24.0 / 5.0, "{pitch}");
+    let mut d = Drive::company();
+    d.size = egui::vec2(1920.0, 1080.0);
+    d.press(Key::F1, Modifiers::ALT);
+    d.wait(1);
+    let pitch = d.rect_of("(Alias)").center().y - d.rect_of("Name").center().y;
+    assert!(pitch >= 33.0, "{pitch}");
+}
+
+#[test]
+fn a_voucher_starts_at_the_left_with_a_margin() {
+    let mut d = journal_on(egui::vec2(1920.0, 1080.0));
+    let left = d.rect_of("Series").left() - SIDE;
+    assert!(left > 20.0 && left < 60.0, "{left}");
+}
+
+#[test]
+fn a_report_table_has_a_standard_width_at_the_left() {
+    let mut d = Drive::company();
+    d.size = egui::vec2(1920.0, 1080.0);
+    d.post(VType::Journal, 1, "Cash", "Sales", 100_000);
+    d.app.run(vec![Cmd::Act(Act::Report(Report::TrialBalance))]);
+    if matches!(d.app.stack.last(), Some(Screen::Sheet(_))) {
+        d.key(Key::F2);
+    }
+    d.wait(1);
+    let (first, last) = (d.rect_of("Account"), d.rect_of("Credit (Rs.)"));
+    let left = first.left() - SIDE;
+    assert!(left > 20.0 && left < 60.0, "{left}");
+    let wide = last.right() - first.left();
+    assert!(wide > 700.0 && wide < 900.0, "{wide}");
+}
+
+#[test]
+fn the_writing_is_a_size_larger() {
+    let mut d = journal_on(egui::vec2(1366.0, 768.0));
+    let h = d.rect_of("Narration").height();
+    let row = d.rect_of("Party").height();
+    let sheet_font = d.font_of("Party");
+    assert!(sheet_font >= 14.0, "{sheet_font} {h} {row}");
+}
+
+#[test]
+fn report_rows_have_room() {
+    let mut d = Drive::company();
+    d.post(VType::Journal, 1, "Cash", "Sales", 100_000);
+    d.app.run(vec![Cmd::Act(Act::Report(Report::TrialBalance))]);
+    if matches!(d.app.stack.last(), Some(Screen::Sheet(_))) {
+        d.key(Key::F2);
+    }
+    d.wait(1);
+    let t = &d.tab().table;
+    let (a, b) = (t.rows[0].cells[0].clone(), t.rows[1].cells[0].clone());
+    let pitch = d.rect_of(&b).center().y - d.rect_of(&a).center().y;
+    assert!((pitch - 25.0).abs() < 1.5, "{a} {b} {pitch}");
+}
+
+#[test]
+fn the_key_bar_is_pale() {
+    let mut d = journal_on(egui::vec2(1366.0, 768.0));
+    assert!(d.font_colour("F2 - Done") != egui::Color32::WHITE);
+}
+
+#[test]
+fn a_voucher_has_no_purple_writing() {
+    let mut d = journal_on(egui::vec2(1366.0, 768.0));
+    for name in ["(Wed)", "Tax Summary"] {
+        assert_eq!(d.font_colour(name), egui::Color32::from_rgb(15, 118, 110), "{name}");
+    }
+}
+
+#[test]
+fn the_menu_button_goes_where_the_sidebar_is_always_shown() {
+    let mut d = Drive::company();
+    d.wait(1);
+    assert!(!d.sees("Menu"));
+    d.press(Key::M, Modifiers::CTRL | Modifiers::ALT);
+    d.size = egui::vec2(1000.0, 660.0);
+    d.wait(1);
+    assert!(d.sees("Menu"));
+}
+
+#[test]
+fn an_error_says_no_company_is_selected_and_has_a_cross_to_close_it() {
+    let mut d = Drive::new();
+    d.press(Key::F8, Modifiers::ALT);
+    d.wait(1);
+    let (title, what) = (d.rect_of("No company is selected"), d.rect_of("Open or create a company first."));
+    assert!(what.top() > title.bottom() - 2.0 && (what.left() - title.left()).abs() < 3.0, "{title:?} {what:?}");
+    assert!(d.spot("\u{d7}").x > title.right(), "the cross is at the right");
+    d.tap("\u{d7}");
+    assert!(d.app.msg.is_empty() && !d.sees("No company is selected"), "{}", d.app.msg);
+}
+
+#[test]
+fn an_error_drops_in_and_does_so_again_on_a_second_try() {
+    let mut d = Drive::new();
+    for _ in 0..2 {
+        d.press(Key::F8, Modifiers::ALT);
+        let first = d.spot("No company is selected").y;
+        d.wait(1);
+        let settled = d.spot("No company is selected").y;
+        assert!(first < settled - 2.0, "{first} {settled}");
+    }
+}
+
+#[test]
+fn a_saved_message_has_a_title_and_a_cross() {
+    let mut d = Drive::company();
+    d.wait(1);
+    assert!(d.sees("Done") && d.sees("Test traders is open"));
+    d.tap("\u{d7}");
+    assert!(!d.sees("Test traders is open"));
+}
+
+#[test]
+fn an_error_at_a_field_has_a_cross_too() {
+    let mut d = Drive::company();
+    d.press(Key::F8, Modifiers::ALT);
+    d.press(Key::F2, Modifiers::NONE);
+    d.wait(1);
+    let msg = d.app.msg.clone();
+    assert!(!msg.is_empty() && d.sees(&msg), "{msg}");
+    d.tap("\u{d7}");
+    assert!(d.app.msg.is_empty(), "{}", d.app.msg);
 }

@@ -583,7 +583,7 @@ pub const ROW: f32 = 21.0;
 pub const FIELD: f32 = 23.0;
 pub const INK: Color32 = Color32::from_rgb(28, 32, 40);
 pub const LABEL: Color32 = Color32::from_rgb(64, 70, 80);
-pub const VALUE: Color32 = Color32::from_rgb(20, 60, 120);
+pub const VALUE: Color32 = Color32::from_rgb(17, 70, 66);
 pub const ACTIVE: Color32 = Color32::from_rgb(22, 52, 51);
 pub const HILITE: Color32 = Color32::from_rgb(15, 118, 110);
 pub const LINE: Color32 = Color32::from_rgb(205, 208, 214);
@@ -591,7 +591,12 @@ pub const BORDER: Color32 = Color32::from_rgb(130, 138, 152);
 pub const LOCKED: Color32 = Color32::from_rgb(232, 234, 238);
 
 pub fn text(ui: &mut Ui, r: Rect, s: &str, color: Color32, bold: bool, right: bool, sense: Sense) -> egui::Response {
-    let t = RichText::new(s).color(color).size(13.0);
+    sized_text(ui, r, s, 14.0, color, bold, right, sense)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sized_text(ui: &mut Ui, r: Rect, s: &str, size: f32, color: Color32, bold: bool, right: bool, sense: Sense) -> egui::Response {
+    let t = RichText::new(s).color(color).size(size);
     let t = if bold { t.strong().color(color) } else { t };
     let layout = if right { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
     let inner = r.shrink2(egui::vec2(4.0, 0.0));
@@ -674,7 +679,7 @@ fn wheel(ui: &mut Ui) -> Option<isize> {
     (turned != 0.0).then(|| (turned.signum() * turned.abs().max(1.0)).round() as isize)
 }
 
-pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<Click> {
+pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, tall: f32, on: bool) -> Option<Click> {
     let mut click = None;
     let mut active = None;
     if s.what == What::Alarms {
@@ -686,7 +691,7 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<
             }
         }
     }
-    let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(origin + egui::vec2(x, y), egui::vec2(w, h));
+    let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(origin + egui::vec2(x, y * tall), egui::vec2(w, h * tall));
     for (i, f) in s.head.iter().enumerate().filter(|(_, f)| !f.off) {
         let (x, y, lw, w) = f.at;
         text(ui, at(x, y, lw, FIELD), &f.label, LABEL, false, false, Sense::hover());
@@ -748,7 +753,7 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<
             if on && matches!(s.pos, Pos::Cell(cg, r, _) if cg == g && r == row) {
                 ui.painter().rect_filled(at(x0, ry, w, ROW), 0.0, Color32::from_rgb(230, 243, 241));
             }
-            ui.painter().hline(at(x0, ry, w, 0.0).x_range(), origin.y + ry, (1.0, LINE));
+            ui.painter().hline(at(x0, ry, w, 0.0).x_range(), origin.y + ry * tall, (1.0, LINE));
             text(ui, at(x0, ry, lead, ROW), &(row + 1).to_string(), INK, false, false, Sense::hover());
             let mut x = x0 + lead;
             for (c, col) in grid.cols.iter().enumerate() {
@@ -806,7 +811,7 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<
             ui.visuals_mut().override_text_color = Some(INK);
             ui.visuals_mut().extreme_bg_color = Color32::WHITE;
             ui.visuals_mut().text_cursor.stroke = egui::Stroke::new(2.0_f32, HILITE);
-            let e = egui::TextEdit::singleline(buf).password(hidden).id(id).frame(false).font(FontId::proportional(13.0)).margin(egui::vec2(4.0, 2.0)).desired_width(r.width());
+            let e = egui::TextEdit::singleline(buf).password(hidden).id(id).frame(false).font(FontId::proportional(14.0)).margin(egui::vec2(4.0, 2.0)).desired_width(r.width());
             let resp = ui.put(r, e);
             if !resp.has_focus() {
                 resp.request_focus();

@@ -191,7 +191,14 @@ const SOFT: Color32 = Color32::from_rgb(112, 152, 148);
 const MENU_W: f32 = 300.0;
 const HEAD: f32 = 36.0;
 const FIXED_FROM: f32 = 1280.0;
-const WIDEST_TABLE: f32 = 1100.0;
+const TABLE_WIDE: f32 = 880.0;
+const GUTTER: f32 = 20.0;
+const VOUCHER_WIDE: f32 = 1106.0;
+const TAB_ROW: f32 = 25.0;
+const CARD_LINE: Color32 = Color32::from_rgb(228, 228, 231);
+const CARD_INK: Color32 = Color32::from_rgb(9, 9, 11);
+const CARD_MUTED: Color32 = Color32::from_rgb(100, 100, 110);
+const PALE: Color32 = Color32::from_rgb(230, 237, 238);
 const SCREEN_FILE: &str = "Screen Settings.txt";
 const WRONG: Color32 = Color32::from_rgb(170, 30, 20);
 const TITLE: Color32 = Color32::from_rgb(15, 118, 110);
@@ -251,7 +258,7 @@ impl App {
     }
 
     fn db(&self) -> Res<&Db> {
-        self.db.as_ref().ok_or("Open or create a company first".into())
+        self.db.as_ref().ok_or("No company is selected\nOpen or create a company first.".into())
     }
 
     fn period(&self) -> (NaiveDate, NaiveDate) {
@@ -452,7 +459,7 @@ impl App {
             head = forms::ageing_fields(self.db()?, r, from, to)?;
         }
         for (n, f) in head.iter_mut().filter(|f| f.key != "to" || !f.off).filter(|f| !f.off || matches!(f.key, "compound" | "cat")).enumerate() {
-            f.at = (14.0, 8.0 + n as f32 * 26.0, if r == Report::DuplicateNos { 340.0 } else { 250.0 }, 300.0);
+            f.at = (14.0, 8.0 + n as f32 * 26.0, 340.0, 300.0);
         }
         let mut s = Sheet::new(What::Report(View::Report(r)), r.title(), head, vec![]);
         if r.bank() {
@@ -2819,7 +2826,11 @@ impl App {
     pub fn ui(&mut self, ctx: &egui::Context) {
         ctx.options_mut(|o| (o.input_options.max_click_dist, o.input_options.max_click_duration, o.input_options.max_double_click_delay) = (24.0, 5.0, 0.5));
         let asked = self.dlg.is_some();
-        for e in self.take_events(ctx) {
+        let events = self.take_events(ctx);
+        if self.msg != self.good && events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })) {
+            self.toast.0.clear();
+        }
+        for e in events {
             if asked && matches!(e, Event::Text(_)) {
                 continue;
             }
@@ -2901,11 +2912,13 @@ impl App {
         egui::TopBottomPanel::top("top").exact_height(46.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(4.0)).show(ctx, |ui| {
             ui.spacing_mut().button_padding = egui::vec2(16.0, 8.0);
             ui.horizontal_centered(|ui| {
-                let r = ui.add_sized([104.0, 36.0], egui::Button::new(white("      Menu")).fill(if self.menu_open { TITLE } else { BAR }).stroke((1.0, Color32::WHITE)));
-                sheet::hover(ui, &r);
-                icons::draw(ui, Rect::from_min_size(r.rect.min + egui::vec2(12.0, 9.0), egui::vec2(18.0, 18.0)), icons::BARS, Color32::WHITE);
-                if r.on_hover_text("Open or hide the menu (Ctrl + Alt + M)").clicked() && self.dlg.is_none() {
-                    self.toggle_menu();
+                if ctx.screen_rect().width() < FIXED_FROM {
+                    let r = ui.add_sized([104.0, 36.0], egui::Button::new(white("      Menu")).fill(if self.menu_open { TITLE } else { BAR }).stroke((1.0, Color32::WHITE)));
+                    sheet::hover(ui, &r);
+                    icons::draw(ui, Rect::from_min_size(r.rect.min + egui::vec2(12.0, 9.0), egui::vec2(18.0, 18.0)), icons::BARS, Color32::WHITE);
+                    if r.on_hover_text("Open or hide the menu (Ctrl + Alt + M)").clicked() && self.dlg.is_none() {
+                        self.toggle_menu();
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let keys: &[(&str, Key)] = match self.stack.last() {
@@ -2978,7 +2991,7 @@ impl App {
             _ => "[ Esc - Quit ]",
         };
         let asking = self.dlg.is_some();
-        egui::TopBottomPanel::bottom("keys").exact_height(40.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(3.0)).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("keys").exact_height(40.0).frame(egui::Frame::NONE.fill(PALE).inner_margin(3.0)).show(ctx, |ui| {
             let list: Vec<&str> = hint.split(['[', ']']).map(str::trim).filter(|t| !t.is_empty()).collect();
             let width = |ui: &Ui, size: f32| list.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(size), INK).size().x + 30.0).sum::<f32>();
             let size = [13.0, 12.0, 11.0].into_iter().find(|s| width(ui, *s) <= ui.available_width()).unwrap_or(10.0);
@@ -2988,10 +3001,10 @@ impl App {
             ui.horizontal_centered(|ui| {
                 ui.add_space(left);
                 for t in &list {
-                    let label = RichText::new(*t).color(Color32::WHITE).size(size);
+                    let label = RichText::new(*t).color(INK).size(size);
                     match key_of(t) {
                         Some(k) => {
-                            if button(ui, None, egui::Button::new(label).fill(BAR).stroke((1.0, SOFT))) && !asking {
+                            if button(ui, None, egui::Button::new(label).fill(Color32::WHITE).stroke((1.0, SOFT))) && !asking {
                                 press = Some(k);
                             }
                         }
@@ -3144,7 +3157,7 @@ impl App {
                     let bar = Rect::from_min_size(r.min, egui::vec2(r.width(), 24.0));
                     ui.painter().rect_filled(bar, 0.0, TITLE);
                     sheet::text(ui, bar, &s.title, Color32::WHITE, true, false, Sense::hover());
-                    click = sheet::draw(ui, s, r.min + egui::vec2(0.0, 30.0), on);
+                    click = sheet::draw(ui, s, r.min + egui::vec2(0.0, 30.0), 1.0, on);
                     let mut pressed = None;
                     let mut names = [("OK (F2)", Key::F2), ("Cancel (Esc)", Key::Escape)];
                     let mut mode = None;
@@ -3211,26 +3224,30 @@ impl App {
                     }
                 }
                 Screen::Sheet(s) => {
+                    let bottom = s.grids.iter().map(|g| g.at.1 + g.height() + 27.0).chain(s.head.iter().map(|f| f.at.1 + 40.0)).fold(0.0, f32::max);
+                    let tall = (area.height() / (bottom + 64.0)).clamp(1.0, 1.2);
+                    let content = s.grids.iter().map(|g| g.at.0 + g.width()).chain(s.head.iter().filter(|f| !f.off).map(|f| f.at.0 + f.at.2 + f.at.3)).fold(if s.info.is_empty() { 0.0 } else { VOUCHER_WIDE }, f32::max);
+                    let start = area.left() + (area.width() - content).clamp(0.0, GUTTER);
                     let shown = s.head.iter().filter(|f| !f.off);
                     let across = s.grids.is_empty().then(|| {
                         let (left, right) = shown.fold((f32::MAX, 0.0f32), |(a, b), f| (a.min(f.at.0), b.max(f.at.0 + f.at.2 + f.at.3)));
-                        area.left() + (left.min(right) + right) / 2.0
+                        start + (left.min(right) + right) / 2.0
                     });
-                    let mid = Rect::from_center_size(egui::pos2(across.unwrap_or(area.left() + 400.0).max(area.left() + 145.0), area.top() + 10.0), egui::vec2(290.0, 22.0));
+                    let mid = Rect::from_center_size(egui::pos2(across.unwrap_or(start + 400.0).max(area.left() + 145.0), area.top() + 10.0), egui::vec2(290.0, 22.0));
                     ui.painter().rect_filled(mid, 2.0, TITLE);
                     ui.painter().text(mid.center(), egui::Align2::CENTER_CENTER, &s.title, FontId::proportional(14.0), Color32::WHITE);
-                    let o = area.min + egui::vec2(0.0, 28.0);
+                    let o = egui::pos2(start, area.top() + 28.0);
                     if matches!(s.what, What::Voucher(_)) {
                         for (x, y, w, t) in [(8.0, 43.0, 780.0, &s.note), (280.0, 0.0, 52.0, &s.day), (388.0, 0.0, 130.0, &s.next_no)] {
-                            sheet::text(ui, Rect::from_min_size(o + egui::vec2(x, y), egui::vec2(w, ROW)), t, Color32::from_rgb(120, 40, 120), false, false, Sense::hover());
+                            sheet::text(ui, Rect::from_min_size(o + egui::vec2(x, y * tall), egui::vec2(w, ROW * tall)), t, TITLE, false, false, Sense::hover());
                         }
                     }
                     let mut y = o.y;
                     for (t, body) in &s.info {
                         let mono = *t == "Tax Summary";
                         let lines = body.lines().count().max(2) as f32;
-                        let r = if mono { Rect::from_min_size(o + egui::vec2(8.0, 332.0), egui::vec2(290.0, 134.0)) } else {
-                            let r = Rect::from_min_max(egui::pos2(area.left() + 806.0, y), egui::pos2(area.right() - 4.0, y + 34.0 + (lines + 1.0) * 17.0));
+                        let r = if mono { Rect::from_min_size(o + egui::vec2(8.0, 332.0 * tall), egui::vec2(290.0, 134.0 * tall)) } else {
+                            let r = Rect::from_min_max(egui::pos2(start + 806.0, y), egui::pos2((area.right() - 4.0).min(start + VOUCHER_WIDE), y + 34.0 + (lines + 1.0) * 18.0));
                             y = r.bottom() + 10.0;
                             r
                         };
@@ -3238,16 +3255,15 @@ impl App {
                             continue;
                         }
                         ui.painter().rect_stroke(r, 2.0, (1.0, LINE), egui::StrokeKind::Inside);
-                        ui.painter().text(r.min + egui::vec2(8.0, 4.0), egui::Align2::LEFT_TOP, t, FontId::proportional(12.0), Color32::from_rgb(120, 40, 120));
+                        ui.painter().text(r.min + egui::vec2(8.0, 4.0), egui::Align2::LEFT_TOP, t, FontId::proportional(13.0), TITLE);
                         let font = if mono { FontId::monospace(11.0) } else { FontId::proportional(13.0) };
                         let g = ui.painter().layout(body.clone(), font, INK, r.width() - 14.0);
                         ui.painter().with_clip_rect(r).galley(r.min + egui::vec2(8.0, 22.0), g, INK);
                     }
-                    click = sheet::draw(ui, s, o, on);
+                    click = sheet::draw(ui, s, o, tall, on);
                     if let (true, Some(g)) = (s.cancelled, s.grids.first()) {
-                        ui.painter().text(o + egui::vec2(g.at.0 + 4.0, g.at.1 + g.height() + 6.0), egui::Align2::LEFT_TOP, "CANCELLED", FontId::proportional(26.0), WRONG);
+                        ui.painter().text(o + egui::vec2(g.at.0 + 4.0, (g.at.1 + g.height() + 6.0) * tall), egui::Align2::LEFT_TOP, "CANCELLED", FontId::proportional(26.0), WRONG);
                     }
-                    let bottom = s.grids.iter().map(|g| g.at.1 + g.height() + 27.0).chain(s.head.iter().map(|f| f.at.1 + 40.0)).fold(0.0, f32::max);
                     let mut x = o.x + 550.0;
                     let mut pressed = None;
                     let mut btns = vec![("Save (F2)", Key::F2), ("Quit (Esc)", Key::Escape)];
@@ -3264,7 +3280,7 @@ impl App {
                         x = (c - (btns.len() as f32 * 120.0 - 8.0) / 2.0).max(o.x);
                     }
                     for (n, k) in btns {
-                        if put_button(ui, Rect::from_min_size(egui::pos2(x, o.y + bottom), egui::vec2(112.0, 32.0)), n) && live {
+                        if put_button(ui, Rect::from_min_size(egui::pos2(x, o.y + bottom * tall), egui::vec2(112.0, 32.0)), n) && live {
                             pressed = Some(k);
                         }
                         x += 120.0;
@@ -3467,17 +3483,41 @@ impl App {
         if good {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
-        let (edge, fill) = if good { (TITLE, Color32::from_rgb(232, 245, 243)) } else { (WRONG, Color32::from_rgb(255, 238, 235)) };
-        let at = if good { egui::pos2(page.center().x, page.bottom() - 48.0) } else if self.dlg.is_some() { egui::pos2(page.center().x, page.top() + 60.0) } else { page.center() };
-        egui::Area::new("toast".into()).order(egui::Order::Tooltip).fixed_pos(at).pivot(egui::Align2::CENTER_CENTER).interactable(false).constrain(true).show(ctx, |ui| {
-            egui::Frame::NONE.fill(fill).stroke((2.0, edge)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(24, 16)).show(ui, |ui| {
-                ui.set_max_width(460.0);
-                ui.add(egui::Label::new(RichText::new(&self.msg).size(15.0).color(INK)).halign(egui::Align::Center));
+        let (title, what) = self.msg.split_once('\n').unwrap_or((if good { "Done" } else { "Please check" }, &self.msg));
+        let accent = if good { TITLE } else { WRONG };
+        let (slide, shade) = self.entrance(ctx);
+        let at = egui::pos2(page.center().x, page.top() + 12.0 - slide);
+        let mut close = false;
+        egui::Area::new("toast".into()).order(egui::Order::Tooltip).fixed_pos(at).pivot(egui::Align2::CENTER_TOP).fade_in(false).constrain(true).show(ctx, |ui| {
+            ui.set_opacity(shade);
+            card().show(ui, |ui| {
+                ui.set_width(340.0);
+                ui.horizontal_top(|ui| {
+                    mark(ui, accent, good);
+                    ui.vertical(|ui| {
+                        ui.set_width(270.0);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.add(egui::Label::new(RichText::new(title).size(14.0).strong().color(if good { CARD_INK } else { WRONG })).wrap());
+                        ui.add(egui::Label::new(RichText::new(what).size(13.0).color(CARD_MUTED)).wrap());
+                    });
+                    close = cross(ui);
+                });
             });
         });
+        if close {
+            self.msg.clear();
+        }
+    }
+    fn entrance(&self, ctx: &egui::Context) -> (f32, f32) {
+        let t = ((ctx.input(|i| i.time) - self.toast.1) / 0.2).clamp(0.0, 1.0) as f32;
+        if t < 1.0 {
+            ctx.request_repaint();
+        }
+        let eased = 1.0 - (1.0 - t).powi(3);
+        ((1.0 - eased) * 14.0, 0.3 + 0.7 * eased)
     }
 
-    fn draw_wrong(&self, ctx: &egui::Context) {
+    fn draw_wrong(&mut self, ctx: &egui::Context) {
         if self.msg.is_empty() || self.msg != self.wrong || self.menu_open || self.dlg.is_some() {
             return;
         }
@@ -3485,12 +3525,24 @@ impl App {
         let Some(r) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("active field"))) else { return };
         let listing = s.edit.is_some() && matches!(s.kind(), K::Pick(_));
         let (at, side) = if listing { (r.left_top() - egui::vec2(0.0, 3.0), egui::Align2::LEFT_BOTTOM) } else { (r.left_bottom() + egui::vec2(0.0, 3.0), egui::Align2::LEFT_TOP) };
-        egui::Area::new("wrong".into()).order(egui::Order::Foreground).fixed_pos(at).pivot(side).interactable(false).constrain(true).show(ctx, |ui| {
-            egui::Frame::NONE.fill(Color32::from_rgb(255, 235, 232)).stroke((1.0, WRONG)).inner_margin(5.0).show(ui, |ui| {
-                ui.set_max_width(420.0);
-                ui.label(RichText::new(&self.msg).color(WRONG).strong());
+        let (slide, shade) = self.entrance(ctx);
+        let mut close = false;
+        egui::Area::new("wrong".into()).order(egui::Order::Foreground).fixed_pos(at + egui::vec2(0.0, slide / 2.0)).pivot(side).fade_in(false).constrain(true).show(ctx, |ui| {
+            ui.set_opacity(shade);
+            card().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    mark(ui, WRONG, false);
+                    ui.vertical(|ui| {
+                        ui.set_max_width(380.0);
+                        ui.add(egui::Label::new(RichText::new(&self.msg).size(13.0).color(CARD_INK)).wrap());
+                    });
+                    close = cross(ui);
+                });
             });
         });
+        if close {
+            self.msg.clear();
+        }
     }
 
     fn draw_dialog(&mut self, ctx: &egui::Context) {
@@ -3600,13 +3652,18 @@ fn pick_type(p: PickFor, title: &str) -> Screen {
 
 fn draw_tab(ui: &mut Ui, t: &mut Tab, on: bool) -> Option<bool> {
     let area = ui.max_rect();
-    let mid = Rect::from_center_size(egui::pos2(area.center().x, area.top() + 11.0), egui::vec2(420.0, 22.0));
+    let mid = Rect::from_center_size(egui::pos2(area.left() + GUTTER + TABLE_WIDE.min(area.width() - GUTTER * 2.0) / 2.0, area.top() + 11.0), egui::vec2(420.0, 22.0));
     ui.painter().rect_filled(mid, 2.0, TITLE);
     ui.painter().text(mid.center(), egui::Align2::CENTER_CENTER, &t.table.title, FontId::proportional(14.0), Color32::WHITE);
-    ui.painter().text(area.min + egui::vec2((area.width() - area.width().min(WIDEST_TABLE)) / 2.0 + 6.0, 28.0), egui::Align2::LEFT_TOP, &t.table.period, FontId::proportional(13.0), INK);
-    let wide_as = area.width().min(WIDEST_TABLE);
-    let side = (area.width() - wide_as) / 2.0;
-    let body = Rect::from_min_max(area.min + egui::vec2(side + 4.0, 48.0), egui::pos2(area.left() + side + wide_as - 4.0, area.bottom() - 4.0));
+    ui.painter().text(area.min + egui::vec2(GUTTER + 2.0, 28.0), egui::Align2::LEFT_TOP, &t.table.period, FontId::proportional(13.0), INK);
+    if t.need.is_empty() {
+        let long = |s: &str| ui.fonts(|f| s.chars().map(|c| f.glyph_width(&FontId::proportional(14.0), c)).sum::<f32>()) * 1.02 + 11.0;
+        t.need = t.table.columns.iter().enumerate().map(|(n, c)| t.table.rows.iter().filter_map(|r| r.cells.get(n)).map(|c| long(c)).fold(long(c.0), f32::max)).collect();
+    }
+    let wide: f32 = t.need.iter().sum();
+    let side = if area.width() > TABLE_WIDE + GUTTER * 2.0 { GUTTER } else { 4.0 };
+    let wide_as = (wide + 14.0).max(TABLE_WIDE).min(area.width() - side * 2.0);
+    let body = Rect::from_min_size(area.min + egui::vec2(side, 48.0), egui::vec2(wide_as, area.height() - 52.0));
     let nums = t.table.columns.iter().filter(|c| c.1).count() as f32;
     let texts = t.table.columns.len() as f32 - nums;
     let total = body.width() - 14.0;
@@ -3618,11 +3675,6 @@ fn draw_tab(ui: &mut Ui, t: &mut Tab, on: bool) -> Option<bool> {
     let short_w = 96f32.min(txt_w);
     let long_w = if texts > shorts { (total - num_w * nums - short_w * shorts) / (texts - shorts) } else { txt_w };
     let mut w: Vec<f32> = t.table.columns.iter().map(|c| if c.1 { num_w } else if short(c.0) { short_w } else { long_w }).collect();
-    if t.need.is_empty() {
-        let long = |s: &str| ui.fonts(|f| s.chars().map(|c| f.glyph_width(&FontId::proportional(13.0), c)).sum::<f32>()) * 1.02 + 11.0;
-        t.need = t.table.columns.iter().enumerate().map(|(n, c)| t.table.rows.iter().filter_map(|r| r.cells.get(n)).map(|c| long(c)).fold(long(c.0), f32::max)).collect();
-    }
-    let wide: f32 = t.need.iter().sum();
     let scrolls = wide > total;
     if scrolls {
         w.clone_from(&t.need);
@@ -3639,9 +3691,9 @@ fn draw_tab(ui: &mut Ui, t: &mut Tab, on: bool) -> Option<bool> {
     }
     let total = total.max(wide);
     ui.painter().rect_filled(body, 0.0, Color32::WHITE);
-    ui.painter().rect_filled(Rect::from_min_size(body.min, egui::vec2(body.width(), ROW)), 0.0, Color32::from_rgb(226, 230, 236));
+    ui.painter().rect_filled(Rect::from_min_size(body.min, egui::vec2(body.width(), TAB_ROW)), 0.0, Color32::from_rgb(226, 230, 236));
     let mut hit = None;
-    let list = Rect::from_min_max(body.min + egui::vec2(0.0, ROW), body.max);
+    let list = Rect::from_min_max(body.min + egui::vec2(0.0, TAB_ROW), body.max);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
     child.set_clip_rect(list.intersect(ui.clip_rect()));
     child.spacing_mut().item_spacing.y = 0.0;
@@ -3656,29 +3708,35 @@ fn draw_tab(ui: &mut Ui, t: &mut Tab, on: bool) -> Option<bool> {
         scroll = scroll.horizontal_scroll_offset((now + slide).clamp(0.0, (total - list.width() + 14.0).max(0.0)));
     }
     if t.moved {
-        let fit = (list.height() / ROW).floor() as usize;
-        scroll = scroll.vertical_scroll_offset((t.sel + 2).saturating_sub(fit) as f32 * ROW);
+        let fit = (list.height() / TAB_ROW).floor() as usize;
+        scroll = scroll.vertical_scroll_offset((t.sel + 2).saturating_sub(fit) as f32 * TAB_ROW);
         t.moved = false;
     }
     let columns = &t.table.columns;
     let rows = &t.table.rows;
     let mut sel = t.sel;
-    let shown = scroll.show_rows(&mut child, ROW, rows.len(), |ui, range| {
+    let shown = scroll.show_rows(&mut child, TAB_ROW, rows.len(), |ui, range| {
         ui.set_min_width(total);
         for i in range {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(total, ROW), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(egui::vec2(total, TAB_ROW), Sense::hover());
             let cur = i == sel;
             if cur {
                 ui.painter().rect_filled(r, 0.0, HILITE);
             } else if on && ui.rect_contains_pointer(r) {
                 ui.painter().rect_filled(r, 0.0, Color32::from_rgb(228, 242, 240));
             }
+            if !cur && (rows[i].bold || i % 2 == 1) && !(on && ui.rect_contains_pointer(r)) {
+                ui.painter().rect_filled(r, 0.0, if rows[i].bold { PALE } else { Color32::from_rgb(247, 249, 250) });
+            }
+            if rows[i].bold {
+                ui.painter().hline(r.x_range(), r.top(), (1.0, TITLE));
+            }
             ui.painter().hline(r.x_range(), r.bottom(), (1.0, Color32::from_rgb(232, 234, 238)));
             let mut x = r.left();
             for (n, (c, w)) in rows[i].cells.iter().zip(&w).enumerate() {
                 let minus = columns[n].1 && (c.starts_with('-') || c.ends_with(" Cr"));
                 let color = if cur { Color32::WHITE } else if minus { WRONG } else if rows[i].bold { VALUE } else { INK };
-                let resp = sheet::text(ui, Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(*w, ROW)), c, color, rows[i].bold, columns[n].1, Sense::click());
+                let resp = sheet::text(ui, Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(*w, TAB_ROW)), c, color, rows[i].bold, columns[n].1, Sense::click());
                 if !cur && on && resp.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -3694,10 +3752,10 @@ fn draw_tab(ui: &mut Ui, t: &mut Tab, on: bool) -> Option<bool> {
     let moved = if scrolls { shown.state.offset.x } else { 0.0 };
     ui.ctx().data_mut(|d| d.insert_temp(across, moved));
     let mut head = ui.new_child(egui::UiBuilder::new().max_rect(body));
-    head.set_clip_rect(Rect::from_min_size(body.min, egui::vec2(body.width(), ROW)).intersect(ui.clip_rect()));
+    head.set_clip_rect(Rect::from_min_size(body.min, egui::vec2(body.width(), TAB_ROW)).intersect(ui.clip_rect()));
     let mut x = body.left() - moved;
     for (c, w) in t.table.columns.iter().zip(&w) {
-        sheet::text(&mut head, Rect::from_min_size(egui::pos2(x, body.top()), egui::vec2(*w, ROW)), c.0, INK, true, c.1, Sense::hover());
+        sheet::text(&mut head, Rect::from_min_size(egui::pos2(x, body.top()), egui::vec2(*w, TAB_ROW)), c.0, INK, true, c.1, Sense::hover());
         x += w;
     }
     t.sel = sel;
@@ -3724,6 +3782,31 @@ pub const KEYS: [&[(&str, &str)]; 3] = [
     ],
 ];
 
+fn card() -> egui::Frame {
+    egui::Frame::NONE.fill(Color32::WHITE).stroke((1.0, CARD_LINE)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(16, 14)).shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(40) })
+}
+
+fn mark(ui: &mut Ui, colour: Color32, good: bool) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+    let (p, c) = (ui.painter(), r.center());
+    p.circle_filled(c, 9.0, colour);
+    let line = egui::Stroke::new(2.0_f32, Color32::WHITE);
+    if good {
+        p.line_segment([c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.0)], line);
+        p.line_segment([c + egui::vec2(-1.0, 3.0), c + egui::vec2(4.5, -3.0)], line);
+    } else {
+        p.line_segment([c + egui::vec2(0.0, -5.0), c + egui::vec2(0.0, 1.0)], line);
+        p.circle_filled(c + egui::vec2(0.0, 4.5), 1.4, Color32::WHITE);
+    }
+}
+
+fn cross(ui: &mut Ui) -> bool {
+    let button = egui::Button::new(RichText::new("\u{d7}").size(18.0).color(CARD_MUTED)).frame(false).min_size(egui::vec2(24.0, 24.0));
+    let r = ui.add(button);
+    sheet::hover(ui, &r);
+    r.on_hover_text("Close this message").clicked()
+}
+
 fn draw_keys(ui: &mut Ui) {
     let long = |s: &str| ui.fonts(|f| s.chars().map(|c| f.glyph_width(&FontId::proportional(13.0), c)).sum::<f32>()) + 11.0;
     let need = KEYS.map(|l| (l.iter().map(|x| if x.1.is_empty() { 0.0 } else { long(x.0) }).fold(0.0, f32::max), l.iter().map(|x| long(x.1)).fold(0.0, f32::max)));
@@ -3735,10 +3818,10 @@ fn draw_keys(ui: &mut Ui) {
         let mut x = o.x + 6.0;
         for ((title, list), (k_w, what_w)) in ["General Hot Keys", "Hot Keys During Entry", "Other Screens"].iter().zip(KEYS).zip(need) {
             let cell = |dx: f32, n: usize, w: f32| Rect::from_min_size(egui::pos2(x + dx, o.y + 4.0 + n as f32 * ROW), egui::vec2(w, ROW));
-            sheet::text(ui, cell(0.0, 0, k_w + what_w), title, BAR, true, false, Sense::hover());
+            sheet::sized_text(ui, cell(0.0, 0, k_w + what_w), title, 13.0, BAR, true, false, Sense::hover());
             for (n, (k, what)) in list.iter().enumerate() {
-                sheet::text(ui, cell(0.0, n + 1, if what.is_empty() { k_w + what_w } else { k_w }), k, LABEL, true, false, Sense::hover());
-                sheet::text(ui, cell(k_w, n + 1, what_w), what, INK, false, false, Sense::hover());
+                sheet::sized_text(ui, cell(0.0, n + 1, if what.is_empty() { k_w + what_w } else { k_w }), k, 13.0, LABEL, true, false, Sense::hover());
+                sheet::sized_text(ui, cell(k_w, n + 1, what_w), what, 13.0, INK, false, false, Sense::hover());
             }
             x += k_w + what_w + gap;
         }
