@@ -21,6 +21,13 @@ pub enum Act {
     SlipSetup,
     BackupSetup,
     Alarms,
+    Counter,
+    UserAdd,
+    UserModify,
+    UserList,
+    Pdc,
+    Fifo(bool),
+    FifoAge(bool),
     Backup,
     Keys,
     BulkTax,
@@ -62,6 +69,7 @@ Masters
  Sale Type
  Purchase Type
  Tax Category @m:taxcategory
+ TDS Category @m:tdscategory ?tds
  -
  Misc. Masters
   Discount Structure
@@ -82,6 +90,7 @@ Company
 Configuration
  Features / Options @x:options
  Voucher Series @m:series
+ Voucher Configuration @x:vchsetup
  Masters
  Hardware
  User Dash Board
@@ -109,9 +118,9 @@ Configuration
  -
  List of Holidays
 Users
- Add
- Modify
- List
+ Add @x:useradd
+ Modify @x:usermodify
+ List @x:userlist
 Mobile App
  Configuration & Data Sync
 Utilities
@@ -156,6 +165,7 @@ Miscellaneous Data Entry
  Update Daily Message
  Transport Details
  Purchase Bill No./Date
+ Regularize PDC @x:pdc
  Billing/Shipping Details
  Settlement Details
  Voucher Optional Fields
@@ -260,15 +270,15 @@ Account Summary
 Outstanding Analysis
  Amount Receivable @r:AmountReceivable
  Bills Receivable @r:Receivable
- Bills Receivable (FIFO)
+ Bills Receivable (FIFO Basis) @x:fifor
  Ageing (Receivables) @r:AgeingReceivable
- Ageing (Receivables) FIFO
+ Ageing Receivables (FIFO Basis) @x:ager
  -
  Amount Payable @r:AmountPayable
  Bills Payable @r:Payable
- Bills Payable (FIFO)
+ Bills Payable (FIFO Basis) @x:fifop
  Ageing (Payables) @r:AgeingPayable
- Ageing (Payables) FIFO
+ Ageing Payables (FIFO Basis) @x:agep
  -
  Bills Summary
  Bill-wise Statement
@@ -338,6 +348,8 @@ Sr. No.-wise Reports ?serial
  Item Serial No. Ageing
  On Account Serial No. Entries
 -
+TDS Reports ?tds
+ TDS Deduction Details (Non-Salary) @r:TdsDeductions
 GST Reports
  GST Summary @r:GstSummary
  GST Returns
@@ -484,6 +496,7 @@ fn master(code: &str) -> Option<Master> {
         "bom" => Master::Bom,
         "series" => Master::Series,
         "taxcategory" => Master::TaxCategory,
+        "tdscategory" => Master::TdsCategory,
         "narration" => Master::Simple(Simple::Narration),
         "itemgroup" => Master::Simple(Simple::ItemGroup),
         "unit" => Master::Simple(Simple::Unit),
@@ -525,6 +538,15 @@ pub fn parse(text: &'static str) -> Result<Vec<Node>, String> {
                     ("x", "backup") => Act::Backup,
                     ("x", "backupsetup") => Act::BackupSetup,
                     ("x", "alarms") => Act::Alarms,
+                    ("x", "vchsetup") => Act::Counter,
+                    ("x", "useradd") => Act::UserAdd,
+                    ("x", "usermodify") => Act::UserModify,
+                    ("x", "userlist") => Act::UserList,
+                    ("x", "pdc") => Act::Pdc,
+                    ("x", "fifor") => Act::Fifo(true),
+                    ("x", "fifop") => Act::Fifo(false),
+                    ("x", "ager") => Act::FifoAge(true),
+                    ("x", "agep") => Act::FifoAge(false),
                     ("x", "keys") => Act::Keys,
                     ("x", "bulktax") => Act::BulkTax,
                     ("x", "import") => Act::Import(false),

@@ -95,6 +95,9 @@ impl Drive {
         assert_eq!(d.dialog(), "Create this company ?");
         d.key(Key::Enter);
         assert!(d.app.db.is_some(), "{}", d.app.msg);
+        for series in 0..20 {
+            d.app.db.as_mut().unwrap().set_asks_transport(series, false).unwrap();
+        }
         d
     }
     fn party(&mut self, name: &str, group: &str) {
@@ -272,7 +275,7 @@ fn every_menu_entry_opens_without_an_error() {
     for (_, body) in menu::SECTIONS {
         for node in menu::parse(body).unwrap() {
             let Some(a) = node.act else { continue };
-            if matches!(a, Act::Planned | Act::Backup) {
+            if matches!(a, Act::Planned | Act::Backup | Act::UserAdd | Act::UserList) {
                 continue;
             }
             d.app.msg.clear();
@@ -1668,11 +1671,11 @@ impl Drive {
         let g = &self.sheet().grids[0];
         let x = g.at.0 + 36.0 + g.cols[..col].iter().map(|c| c.1).sum::<f32>() + 20.0;
         let y = g.at.1 + if g.title.is_empty() { 0.0 } else { ROW } + ROW * (row as f32 + 1.5);
-        let left = 0.0;
-        self.click(left + 6.0 + x, self.body_top() + 28.0 + y);
+        let left = SIDE;
+        self.click(left + 12.0 + x, self.body_top() + 28.0 + y);
     }
     fn body_top(&self) -> f32 {
-        44.0
+        58.0
     }
 }
 
@@ -1714,7 +1717,7 @@ fn a_click_on_the_page_closes_the_menu_and_counts() {
     d.press(Key::F8, Modifiers::ALT);
     d.frame(vec![], Modifiers::NONE);
     d.click(130.0, 19.0);
-    let on_page = egui::pos2(300.0 + 6.0 + 60.0, 44.0 + 28.0 + d.sheet().grids[0].at.1 + ROW * 1.5);
+    let on_page = egui::pos2(SIDE + 12.0 + 60.0, 58.0 + 28.0 + d.sheet().grids[0].at.1 + ROW * 1.5);
     d.click(on_page.x, on_page.y);
     assert_eq!((d.at().as_str(), d.sheet().edit.is_some()), ("0:0:0", true), "{}", d.app.msg);
     d.text("sam");
@@ -1728,7 +1731,7 @@ fn yes_no_fields_change_with_a_second_click_and_shaky_clicks_count() {
     d.app.run(vec![Cmd::Act(Act::Options)]);
     d.frame(vec![], Modifiers::NONE);
     let f = d.sheet().head[1].clone();
-    let p = egui::pos2(6.0 + f.at.0 + f.at.2 + 10.0, 44.0 + 28.0 + f.at.1 + 10.0);
+    let p = egui::pos2(SIDE + 12.0 + f.at.0 + f.at.2 + 10.0, 58.0 + 28.0 + f.at.1 + 10.0);
     d.click(p.x, p.y);
     assert_eq!((d.at().as_str(), d.sheet().text(f.key)), (f.key, "N"));
     d.click(p.x, p.y);
@@ -1764,7 +1767,7 @@ fn the_keys_at_the_bottom_can_be_clicked_and_errors_show_at_the_field() {
             seen.push((t.galley.text().to_string(), t.pos));
         }
     }
-    assert_eq!(seen.iter().filter(|x| x.0 == m).count(), 2, "at the field and in the message line: {seen:?}");
+    assert_eq!(seen.iter().filter(|x| x.0 == m).count(), 1, "at the field, and nowhere else: {seen:?}");
     let esc = seen.iter().find(|x| x.0 == "Esc - Quit").unwrap().1;
     d.click(esc.x + 5.0, esc.y + 5.0);
     assert!(d.dialog().contains("quit"), "{}", d.dialog());
@@ -1822,7 +1825,31 @@ impl Drive {
         let all = self.shown();
         all.iter().rev().find(|x| x.0 == name).unwrap_or_else(|| panic!("{name} is not on the screen: {:?}", all.iter().map(|x| &x.0).collect::<Vec<_>>())).1
     }
+    fn scrolled_to(&mut self, name: &str) -> bool {
+        let reachable = |d: &mut Drive| d.texts().iter().any(|t| t.0 == name && t.2.contains(t.1.center()));
+        let wheel = |d: &mut Drive, by: f32| {
+            d.frame(vec![Event::PointerMoved(egui::pos2(150.0, d.size.y * 0.4))], Modifiers::NONE);
+            d.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, by), modifiers: Modifiers::NONE }], Modifiers::NONE);
+            for _ in 0..20 {
+                d.frame(vec![], Modifiers::NONE);
+            }
+        };
+        if reachable(self) {
+            return true;
+        }
+        wheel(self, 5000.0);
+        for _ in 0..80 {
+            if reachable(self) {
+                return true;
+            }
+            wheel(self, -150.0);
+        }
+        false
+    }
     fn tap(&mut self, name: &str) {
+        if self.app.menu_shown() {
+            self.scrolled_to(name);
+        }
         let p = self.spot(name);
         self.click(p.x, p.y);
     }
@@ -2003,15 +2030,31 @@ impl Drive {
 
 #[test]
 fn no_text_is_cut_in_the_smallest_window() {
-    no_text_is_cut(1.0);
+    no_text_is_cut(1.0, egui::vec2(1000.0, 660.0));
+}
+
+#[test]
+fn no_text_is_cut_beside_the_sidebar() {
+    no_text_is_cut(1.0, egui::vec2(1366.0, 768.0));
+    no_text_is_cut(1.0, egui::vec2(1280.0, 720.0));
+}
+
+#[test]
+fn the_sidebar_floats_only_where_there_is_no_room_for_it() {
+    let mut d = Drive::company();
+    d.size = egui::vec2(1000.0, 660.0);
+    d.press(Key::F1, Modifiers::ALT);
+    assert!(!d.left_of_content("Transactions"));
+    d.tap("Menu");
+    assert!(d.left_of_content("Transactions"));
 }
 
 #[test]
 fn no_text_is_cut_when_windows_makes_everything_larger() {
-    no_text_is_cut(1.25);
+    no_text_is_cut(1.25, egui::vec2(1000.0, 660.0));
 }
 
-fn no_text_is_cut(scale: f32) {
+fn no_text_is_cut(scale: f32, size: egui::Vec2) {
     use bookish::ui::{menu::{self, Act}, Cmd};
     let mut d = Drive::company();
     d.party("shree ganesh traders and suppliers meerut", "sundry d");
@@ -2025,7 +2068,7 @@ fn no_text_is_cut(scale: f32) {
     assert!(d.app.msg.contains("saved"), "{}", d.dialog());
     d.app.db.as_mut().unwrap().set_options(&["quotation", "orders", "challan", "godown", "brs", "altunit", "pricelist_sale", "pricelist_purc"].map(|k| (k.to_string(), true))).unwrap();
     bookish::ui::fonts::install(&d.ctx);
-    d.size = egui::vec2(1000.0, 660.0);
+    d.size = size;
     d.ctx.set_pixels_per_point(scale);
     let mut seen = vec![];
     let mut bad = vec![];
@@ -3684,7 +3727,7 @@ fn a_bill_is_cancelled_by_mouse_and_found_in_its_own_list() {
     d.click_beside("Party");
     assert!(d.sheet().edit.is_none() && d.app.msg.contains("Alt + X"));
     d.press(Key::P, Modifiers::ALT);
-    assert!(d.app.msg.contains("cancelled"), "{}", d.app.msg);
+    assert!(d.app.msg.starts_with("Saved "), "{}", d.app.msg);
     d.app.stack.clear();
     d.press(Key::F8, Modifiers::ALT);
     assert_eq!(d.sheet().next_no, "2/2026-27", "the number stays used");
@@ -3875,6 +3918,8 @@ fn a_receipt_without_a_number_suggests_no_reference() {
 
 impl Drive {
     fn print_setup(&mut self) {
+        self.size = egui::vec2(1366.0, 900.0);
+        self.frame(vec![], Modifiers::NONE);
         self.app.stack.clear();
         self.app.dlg = None;
         for _ in 0..3 {
@@ -4047,7 +4092,7 @@ impl Drive {
         }
         let path = ["Display", "MIS Reports", "Profitability Reports", which];
         for n in 0..path.len() {
-            if n + 1 == path.len() || !self.sees(path[n + 1]) {
+            if n + 1 == path.len() || !self.scrolled_to(path[n + 1]) {
                 self.tap(path[n]);
             }
         }
@@ -4222,7 +4267,7 @@ impl Drive {
         if !self.shown().iter().any(|x| x.0 == section) {
             self.tap("Display");
         }
-        if !self.shown().iter().any(|x| x.0 == entry) {
+        if !self.scrolled_to(entry) {
             self.tap(section);
         }
         self.tap(entry);
@@ -4441,7 +4486,7 @@ impl Drive {
             self.tap("Menu");
         }
         for n in 0..path.len() {
-            if n + 1 == path.len() || !self.sees(path[n + 1]) {
+            if n + 1 == path.len() || !self.scrolled_to(path[n + 1]) {
                 self.tap(path[n]);
             }
         }
@@ -5122,4 +5167,1364 @@ fn the_name_never_covers_a_header_button_in_a_small_window() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+use bookish::tds;
+
+impl Drive {
+    fn tds_extra(&mut self, name: &str, set: &[(&str, &str)]) {
+        let db = self.app.db.as_mut().unwrap();
+        let mut a = db.accounts().unwrap().into_iter().find(|a| a.name == name).unwrap();
+        for (k, v) in set {
+            a.extra.insert((*k).into(), (*v).into());
+        }
+        db.save_account(&a).unwrap();
+    }
+    fn tds_category(&self, name: &str) -> tds::Category {
+        tds::categories(self.app.db.as_ref().unwrap()).unwrap().into_iter().find(|c| c.name == name).unwrap()
+    }
+    fn tds_company() -> Drive {
+        let mut d = Drive::company();
+        d.size = egui::vec2(1366.0, 900.0);
+        d.party("acme", "sundry c");
+        d.switch_on(&["tds"]);
+        tds::create_defaults(d.app.db.as_mut().unwrap()).unwrap();
+        d.tds_extra("Acme", &[("tds_booking", "Y"), ("tds_payee", "2")]);
+        d.press(Key::F1, Modifiers::ALT);
+        d.fill(&["legal fees", "", "", "expenses (ind"]);
+        d.key(Key::F2);
+        d.tap("OK (F2)");
+        d.key(Key::Enter);
+        d.app.stack.clear();
+        let cat = d.tds_category("Fees For Professional Services").id.to_string();
+        d.tds_extra("Legal fees", &[("tds_cat", &cat)]);
+        d.press(Key::F1, Modifiers::ALT);
+        d.fill(&["city bank", "", "", "bank acc"]);
+        d.done();
+        d.key(Key::Enter);
+        d.app.stack.clear();
+        d.app.dlg = None;
+        d
+    }
+    fn tds_journal(&mut self, rupees: &str) {
+        self.app.stack.clear();
+        self.press(Key::F7, Modifiers::ALT);
+        self.fill(&["", "", "d", "legal", rupees, ""]);
+        self.fill(&["c", "acme"]);
+        self.key(Key::Enter);
+    }
+    fn tds_posted(&mut self) {
+        self.tds_journal("60000");
+        self.tap("Yes");
+        self.tap("Post");
+        assert_eq!(self.sheet().title, "Bill-by-bill Adjustment of Amount", "{}", self.app.msg);
+        self.tap("OK (F2)");
+        self.done();
+        self.fill(&["r1"]);
+        assert_eq!(self.dialog(), "Save this voucher ?");
+        self.key(Key::Enter);
+        assert_eq!(self.query("SELECT count(*) FROM tds_ref"), 1, "{}", self.app.msg);
+    }
+    fn grid_rows(&self) -> Vec<(String, String, String, String)> {
+        let Some(Screen::Sheet(s)) = self.app.stack.first() else { panic!("{}", self.app.msg) };
+        s.grids[0].rows.iter().filter(|r| !r.c[1].t.is_empty()).map(|r| (r.c[0].t.clone(), r.c[1].t.clone(), r.c[2].t.clone(), r.c[3].t.clone())).collect()
+    }
+}
+
+#[test]
+fn tds_is_switched_on_in_options_and_makes_its_categories() {
+    use bookish::ui::{menu::Act, Cmd};
+    let mut d = Drive::company();
+    d.size = egui::vec2(1366.0, 900.0);
+    d.app.run(vec![Cmd::Act(Act::Options)]);
+    d.frame(vec![], Modifiers::NONE);
+    assert!(d.sees("Enable TDS Reporting") && !d.sees("Create Default TDS Categories"));
+    d.click_field("Enable TDS Reporting");
+    d.fill(&["y"]);
+    d.tap("Create Default TDS Categories");
+    assert_eq!(d.dialog(), "Create Default TDS Categories ?");
+    d.tap("Yes");
+    assert_eq!(d.dialog(), "Default TDS Categories have been created", "{}", d.app.msg);
+    d.tap("OK");
+    assert_eq!(tds::categories(d.app.db.as_ref().unwrap()).unwrap().len(), 14);
+    d.key(Key::F2);
+    d.key(Key::Enter);
+    assert!(d.app.db.as_ref().unwrap().option("tds"), "{}", d.app.msg);
+}
+
+#[test]
+fn a_tds_category_is_added_and_listed_from_the_menu() {
+    let mut d = Drive::company();
+    d.size = egui::vec2(1366.0, 900.0);
+    assert!(!d.sees("TDS Category"));
+    d.tap("Administration");
+    d.tap("Masters");
+    assert!(!d.sees("TDS Category"));
+    d.switch_on(&["tds"]);
+    d.tap("TDS Category");
+    d.tap("Add");
+    assert_eq!(d.sheet().title, "Add TDS Category", "{}", d.app.msg);
+    for t in ["TDS Category Name", "Section", "Section Code", "Date (w.e.f)", "Payee Category", "Threshold Limit", "TDS (With PAN) %", "TDS (Without PAN) %", "Surcharge %", "Domestic Company", "Others"] {
+        assert!(d.sees(t), "{t}: {:?}", d.shown());
+    }
+    d.fill(&["winnings", "194B", "1058", "1-4-2026"]);
+    d.fill(&["10000", "30", "30", "0"]);
+    d.done();
+    d.key(Key::Enter);
+    let c = d.tds_category("Winnings");
+    assert_eq!((c.section.as_str(), c.code.as_str(), c.wef.as_str(), c.rates.len(), c.rates[0].with_pan), ("194B", "1058", "2026-04-01", 1, 3000), "{}", d.app.msg);
+    assert!(d.app.db.as_ref().unwrap().accounts().unwrap().iter().any(|a| a.id == c.account_id && a.name == "TDS (Winnings)"));
+}
+
+#[test]
+fn party_and_expense_accounts_ask_their_tds_details() {
+    let mut d = Drive::company();
+    d.switch_on(&["tds"]);
+    tds::create_defaults(d.app.db.as_mut().unwrap()).unwrap();
+    d.press(Key::F1, Modifiers::ALT);
+    d.fill(&["zed", "", "", "sundry c"]);
+    d.key(Key::F2);
+    assert_eq!(d.sheet().title, "TDS/TCS Info. for Acc. - Zed", "{}", d.app.msg);
+    assert_eq!(d.labels(), ["TDS on Expense Booking", "Income Tax Return Not Filed", "Taxation applicable u/s 115BAC"]);
+    assert_eq!(d.sheet().text("tds_booking"), "N");
+    d.fill(&["y"]);
+    assert!(d.sees("Payee Category"));
+    d.fill(&["individual - res", "", ""]);
+    assert_eq!(d.dialog(), "Save this master ?", "{}", d.app.msg);
+    d.key(Key::Enter);
+    d.app.stack.clear();
+    d.press(Key::F1, Modifiers::ALT);
+    d.fill(&["audit fees", "", "", "expenses (ind"]);
+    d.key(Key::F2);
+    assert_eq!(d.sheet().title, "TDS Information for Account - Audit fees", "{}", d.app.msg);
+    assert_eq!(d.labels(), ["TDS on Expense"]);
+    d.fill(&["y"]);
+    d.fill(&["fees for tech"]);
+    d.key(Key::Enter);
+    let db = d.app.db.as_ref().unwrap();
+    let extra = |n: &str| db.accounts().unwrap().into_iter().find(|a| a.name == n).unwrap().extra;
+    assert_eq!((extra("Zed")["tds_booking"].as_str(), extra("Zed")["tds_payee"].as_str()), ("Y", "2"));
+    assert_eq!(extra("Audit fees")["tds_cat"], d.tds_category("Fees For Technical Services").id.to_string());
+}
+
+#[test]
+fn a_journal_deducts_tds_after_asking() {
+    let mut d = Drive::tds_company();
+    d.tds_journal("60000");
+    assert_eq!(d.dialog(), "Threshold Limit for Acme ( PAN -  ) is Rs. 50,000.00\nExpense amount incurred with Acme including this voucher is Rs. 60,000.00\nThreshold Limit is being crossed ? YES\n\nCalculate TDS for Current Voucher ?", "{}", d.app.msg);
+    assert!(d.sees("TDS Calculation !") && d.app.dlg.as_ref().unwrap().sel == 0);
+    d.tap("Yes");
+    assert_eq!(d.sheet().title, "TDS Calculation", "{}", d.app.msg);
+    for t in ["TDS Account Name", "TDS (Professionals Services)", "Include Previous Expense Vouchers Also", "Vch. No", "Exp. Date", "Vchtype", "Expense Amt", "TDS Amt", "Sur Amt", "60,000.00", "12,000.00", "TDS Rate - 20 % (PAN not available)", "Acme A/c to be Credited for Rs. 48,000.00", "TDS Duty A/c to be Credited for Rs. 12,000.00", "Post", "Cancel"] {
+        assert!(d.sees(t), "{t}: {:?}", d.shown());
+    }
+    d.tap("Post");
+    assert_eq!(d.grid_rows(), [("D".into(), "Legal fees".into(), "60,000.00".into(), "".into()), ("C".into(), "Acme".into(), "".into(), "48,000.00".into()), ("C".into(), "TDS (Professionals Services)".into(), "".into(), "12,000.00".into())], "{}", d.app.msg);
+    d.tap("OK (F2)");
+    d.done();
+    assert_eq!(d.sheet().title, "TDS Deduction Details", "{}", d.app.msg);
+    for t in ["TDS Applicable", "Lower Rate Applicable", "TDS Category", "Fees For Professional Services", "Ref. No.", "TDS Ded. On", "Expense Date", "TDS%", "Sur.%", "Sur. Amt", "Total Tax"] {
+        assert!(d.sees(t), "{t}: {:?}", d.shown());
+    }
+    d.tap("OK (F2)");
+    assert_eq!(d.app.msg, "Ref. No. is blank.");
+    d.fill(&["r1"]);
+    assert_eq!(d.dialog(), "Save this voucher ?", "{}", d.app.msg);
+    d.key(Key::Enter);
+    let db = d.app.db.as_ref().unwrap();
+    assert_eq!(voucher::balance(db, d.account("Acme"), 0).unwrap(), -4_800_000, "{}", d.app.msg);
+    assert_eq!(d.query("SELECT count(*) FROM tds_ref WHERE ref='R1' AND tds=1200000"), 1);
+}
+
+#[test]
+fn a_journal_below_the_threshold_defaults_to_no_and_can_include_earlier_bills() {
+    let mut d = Drive::tds_company();
+    d.tds_journal("30000");
+    assert!(d.dialog().contains("crossed ? NO") && d.app.dlg.as_ref().unwrap().sel == 1, "{}", d.dialog());
+    d.tap("No");
+    assert_eq!(d.sheet().title, "Bill-by-bill Adjustment of Amount", "{}", d.app.msg);
+    d.tap("OK (F2)");
+    d.done();
+    assert_eq!(d.dialog(), "Save this voucher ?", "{}", d.app.msg);
+    d.key(Key::Enter);
+    d.tds_journal("30000");
+    assert!(d.dialog().contains("Rs. 60,000.00\nThreshold Limit is being crossed ? YES"), "{}", d.dialog());
+    d.tap("Yes");
+    assert!(d.sees("TDS Duty A/c to be Credited for Rs. 6,000.00"), "{:?}", d.shown());
+    d.click_field("Include Previous Expense Vouchers Also");
+    d.fill(&["y"]);
+    assert!(d.sees("TDS Duty A/c to be Credited for Rs. 12,000.00") && d.sees("Acme A/c to be Credited for Rs. 18,000.00"), "{:?}", d.shown());
+    d.tap("Post");
+    assert_eq!(d.grid_rows()[1].3, "18,000.00");
+}
+
+#[test]
+fn a_journal_asks_nothing_while_tds_is_off() {
+    let mut d = Drive::tds_company();
+    d.options_off(&["tds"]);
+    d.tds_journal("60000");
+    assert!(d.app.dlg.is_none(), "{}", d.dialog());
+    assert_eq!(d.sheet().title, "Bill-by-bill Adjustment of Amount");
+}
+
+#[test]
+fn a_payment_to_the_tds_account_adjusts_the_references_and_the_report_shows_it() {
+    let mut d = Drive::tds_company();
+    d.tds_posted();
+    d.app.stack.clear();
+    d.press(Key::F5, Modifiers::ALT);
+    d.fill(&["", "city", "", "tds (professionals", "12000"]);
+    d.done();
+    assert_eq!(d.sheet().title, "Adjust TDS References", "{} {}", d.app.msg, d.dialog());
+    for t in ["TDS Category", "Payment for the Quarter Ended", "Ist", "Tick", "Ref No", "Amt. Credited", "Credit On", "Total Amt", "R1", "12,000.00", "Interest", "Penalty", "Date of Tax Deposited", "Challan No.", "Cheque No.", "Dated", "Bank Where Tax Deposited", "BSR Code", "Nett Amount", "OK (F2)", "Quit"] {
+        assert!(d.sees(t), "{t}: {:?}", d.shown());
+    }
+    d.tap("N");
+    d.tap("N");
+    d.tap("OK (F2)");
+    assert_eq!(d.app.msg, "Please Select Bank in which Tax is to be Deposited");
+    d.click_field("Challan No.");
+    d.fill(&["ch1"]);
+    d.click_field("Bank Where Tax Deposited");
+    d.fill(&["city"]);
+    d.tap("OK (F2)");
+    assert_eq!(d.dialog(), "Save this voucher ?", "{}", d.app.msg);
+    d.key(Key::Enter);
+    assert_eq!(d.query("SELECT count(*) FROM tds_ref WHERE deposit_id IS NOT NULL"), 1, "{}", d.app.msg);
+
+    d.size = egui::vec2(1900.0, 900.0);
+    d.menu_report("TDS Reports", "TDS Deduction Details (Non-Salary)");
+    d.tap("All TDS Category");
+    d.tap("All References");
+    d.tap("All Deductee");
+    assert_eq!(d.labels(), ["Starting Date", "Ending Date", "Status as on"], "{}", d.app.msg);
+    d.done();
+    assert_eq!(d.tab().table.columns.iter().map(|c| c.0).collect::<Vec<_>>(), ["TDS Category", "Section", "Ref.No.", "Deductee Name", "Payment Amt.", "Payment On", "TDS %", "TDS Amount", "Surcharge %", "Surcharge Amt.", "Total Deducted", "Tax Deducted On", "Tax Deposited", "Date of deposit"]);
+    assert_eq!(d.column(2), ["R1", ""], "{}", d.app.msg);
+    assert_eq!(d.column(12), ["12,000.00", "12,000.00"]);
+
+    d.menu_report("TDS Reports", "TDS Deduction Details (Non-Salary)");
+    d.tap("Selected Category");
+    d.tap("Pending References");
+    d.tap("One Deductee");
+    assert_eq!(d.labels(), ["TDS Category", "Deductee", "Starting Date", "Ending Date", "Status as on"], "{}", d.app.msg);
+    d.fill(&["fees for professional s", "acme"]);
+    d.done();
+    assert!(d.tab().table.rows.is_empty(), "{:?}", d.column(2));
+}
+
+#[test]
+fn tds_boxes_work_by_keyboard_and_a_deposited_journal_is_refused() {
+    let mut d = Drive::tds_company();
+    d.tds_posted();
+    d.app.stack.clear();
+    d.press(Key::F5, Modifiers::ALT);
+    d.fill(&["", "city", "", "tds (professionals", "12000"]);
+    d.done();
+    d.fill(&["", ""]);
+    d.fill(&["y"]);
+    d.fill(&["", "", "", "ch1", "", ""]);
+    d.fill(&["city", ""]);
+    assert_eq!(d.dialog(), "Save this voucher ?", "{} {}", d.app.msg, d.at());
+    d.key(Key::Enter);
+    assert_eq!(d.query("SELECT count(*) FROM tds_ref WHERE deposit_id IS NOT NULL"), 1, "{}", d.app.msg);
+    d.app.stack.clear();
+    let id = d.query("SELECT voucher_id FROM tds_ref");
+    let draft = voucher::load(d.app.db.as_ref().unwrap(), id).unwrap();
+    let sheet = forms::from_draft(d.app.db.as_ref().unwrap(), &draft).unwrap();
+    d.app.run(vec![bookish::ui::Cmd::Push(Screen::Sheet(Box::new(sheet)))]);
+    d.key(Key::F2);
+    assert_eq!(d.sheet().title, "TDS Deduction Details", "{} {}", d.app.msg, d.dialog());
+    d.key(Key::F2);
+    d.key(Key::Enter);
+    assert!(d.app.msg.starts_with("TDS from this voucher has been deposited"), "{} {}", d.app.msg, d.dialog());
+}
+
+#[test]
+fn a_pasted_tds_journal_starts_from_the_full_amount_and_asks_again() {
+    let mut d = Drive::tds_company();
+    d.tds_posted();
+    d.app.stack.clear();
+    d.press(Key::F7, Modifiers::ALT);
+    d.key(Key::PageUp);
+    d.key(Key::F12);
+    d.app.stack.clear();
+    d.press(Key::F7, Modifiers::ALT);
+    d.press(Key::F12, Modifiers::ALT);
+    assert_eq!(d.grid_rows(), [("D".into(), "Legal fees".into(), "60,000.00".into(), "".into()), ("C".into(), "Acme".into(), "".into(), "60,000.00".into())], "{}", d.app.msg);
+    d.key(Key::F2);
+    assert!(d.dialog().contains("including this voucher is Rs. 1,20,000.00"), "{} {}", d.dialog(), d.app.msg);
+}
+
+impl Drive {
+    fn saved(&mut self, step: &str, count: i64) {
+        for _ in 0..4 {
+            if self.app.dlg.is_none() && self.query("SELECT count(*) FROM voucher") < count {
+                self.done();
+            }
+        }
+        if self.dialog().ends_with("Save this voucher ?") {
+            self.key(Key::Enter);
+        }
+        if self.dialog().starts_with("Print ") {
+            self.key(Key::N);
+        }
+        assert_eq!(self.query("SELECT count(*) FROM voucher"), count, "{step}: {} / {}", self.dialog(), self.app.msg);
+        self.app.stack.clear();
+        self.app.dlg = None;
+    }
+    fn bal(&self, name: &str) -> i64 {
+        voucher::balance(self.app.db.as_ref().unwrap(), self.account(name), 0).unwrap()
+    }
+}
+
+#[test]
+fn a_full_shop_day_leaves_the_books_right() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.party("metro supplies", "sundry c");
+    d.item();
+    d.press(Key::F1, Modifiers::ALT);
+    d.fill(&["shop rent", "", "", "expenses (ind"]);
+    d.key(Key::F2);
+    d.key(Key::Enter);
+    d.app.stack.clear();
+    d.press(Key::F1, Modifiers::ALT);
+    d.fill(&["city bank", "", "", "bank acc"]);
+    d.done();
+    d.key(Key::Enter);
+    d.app.stack.clear();
+    d.app.dlg = None;
+
+    d.press(Key::F9, Modifiers::ALT);
+    d.fill(&["", "", "metro", "", "sample i", "20", "100", ""]);
+    d.done();
+    d.done();
+    d.saved("purchase", 1);
+
+    d.sale();
+    d.saved("credit sale", 2);
+
+    d.press(Key::F8, Modifiers::ALT);
+    d.fill(&["", "", "cash", "", "sample i", "1", "", "", ""]);
+    d.saved("cash sale", 3);
+
+    d.press(Key::F6, Modifiers::ALT);
+    d.fill(&["", "cash", "", "sample c", "300"]);
+    assert!(matches!(d.sheet().what, What::Bills(30000)), "receipt: {}", d.app.msg);
+    d.key(Key::Enter);
+    d.key(Key::Enter);
+    d.done();
+    d.saved("receipt", 4);
+
+    d.press(Key::F5, Modifiers::ALT);
+    d.fill(&["", "", "cash", "", "metro", "200"]);
+    d.key(Key::Enter);
+    d.key(Key::Enter);
+    d.done();
+    d.saved("supplier payment", 5);
+
+    d.press(Key::F5, Modifiers::ALT);
+    d.fill(&["", "", "cash", "", "shop r", "50", ""]);
+    d.saved("rent", 6);
+
+    use bookish::ui::{menu::{Act, Op}, Cmd};
+    d.app.run(vec![Cmd::Act(Act::Voucher(VType::Contra, Op::Add))]);
+    d.fill(&["", "", "d", "city", "100", ""]);
+    d.fill(&["c", "cash"]);
+    d.saved("bank deposit", 7);
+
+    d.app.run(vec![Cmd::Act(Act::Voucher(VType::SalesReturn, Op::Add))]);
+    d.fill(&["", "", "sample c", "", "sample i", "1", "", "", ""]);
+    d.saved("sales return", 8);
+
+    let (cust, supp, cash) = (d.bal("Sample customer"), d.bal("Metro supplies"), d.bal("Cash"));
+    assert_eq!(cust, 63720 - 30000 - 17700, "customer owes");
+    assert_eq!(d.bal("City bank"), 10000);
+    assert_eq!(supp, -(236000 - 20000), "we owe supplier");
+    assert!(cash > 0, "cash {cash}");
+    assert_eq!(d.bal("Shop rent"), 5000);
+    let all: i64 = d.query("SELECT COALESCE(SUM(amount),0) FROM entry");
+    assert_eq!(all, 0, "books balance");
+    d.open(Report::StockStatus);
+    d.done();
+    let row = &d.tab().table.rows[0].cells;
+    assert!(row.iter().any(|c| c == "26"), "stock after the day: {row:?}");
+}
+
+impl Drive {
+    fn tds_split(&mut self) {
+        self.tds_journal("60000");
+        self.tap("Yes");
+        self.tap("Post");
+        self.tap("OK (F2)");
+        assert_eq!(self.grid_rows().len(), 3, "{}", self.app.msg);
+    }
+    fn retype(&mut self, row: usize, col: usize, t: &str) {
+        self.click_cell(row, col);
+        let typed = match self.app.stack.last() { Some(Screen::Sheet(s)) => s.edit.clone().map_or(0, |e| e.chars().count()), _ => 0 };
+        for _ in 0..typed {
+            self.key(Key::Backspace);
+        }
+        self.text(t);
+        self.key(Key::Enter);
+    }
+}
+
+#[test]
+fn a_cancelled_tds_calculation_is_asked_again_at_save() {
+    let mut d = Drive::tds_company();
+    d.tds_journal("60000");
+    d.tap("Yes");
+    d.key(Key::Escape);
+    if d.dialog().starts_with("Do you want") {
+        d.key(Key::Y);
+    }
+    d.app.dlg = None;
+    d.key(Key::F2);
+    assert!(d.dialog().contains("Calculate TDS"), "{} / {}", d.dialog(), d.app.msg);
+}
+
+#[test]
+fn removed_tds_can_be_calculated_again_also_for_another_party() {
+    for name in ["acme", "beta"] {
+        let mut d = Drive::tds_company();
+        let db = d.app.db.as_mut().unwrap();
+        let mut beta = db.accounts().unwrap().into_iter().find(|a| a.name == "Acme").unwrap();
+        (beta.id, beta.name, beta.print_name) = (0, "Beta".into(), "Beta".into());
+        db.save_account(&beta).unwrap();
+        d.tds_split();
+        d.click_cell(2, 3);
+        d.key(Key::F9);
+        d.retype(1, 1, name);
+        d.app.stack.truncate(1);
+        d.retype(1, 3, "60000");
+        if d.app.dlg.is_none() {
+            d.app.stack.truncate(1);
+            d.key(Key::F2);
+        }
+        assert!(d.dialog().contains("Calculate TDS"), "{name}: {} / {} / {:?}", d.dialog(), d.app.msg, d.grid_rows());
+        assert!(d.dialog().to_lowercase().contains(&format!("for {name} ")), "{}", d.dialog());
+    }
+}
+
+#[test]
+fn a_tds_line_moved_to_another_account_cannot_be_saved() {
+    let mut d = Drive::tds_company();
+    d.tds_split();
+    d.retype(2, 1, "city");
+    d.app.stack.truncate(1);
+    d.app.dlg = None;
+    d.key(Key::F2);
+    assert!(d.app.msg.contains("TDS line was changed") && d.app.dlg.is_none(), "{} / {}", d.dialog(), d.app.msg);
+}
+
+impl Drive {
+    fn counter_setup(&mut self) {
+        self.size = egui::vec2(1366.0, 900.0);
+        self.app.today = april(30);
+        self.frame(vec![], Modifiers::NONE);
+        for _ in 0..3 {
+            if let Some(name) = ["Voucher Configuration", "Configuration", "Administration"].into_iter().find(|n| self.sees(n)) {
+                self.tap(name);
+            }
+        }
+        assert_eq!((self.sheet().title.as_str(), self.at().as_str()), ("Voucher Configuration (Sales)", "series"), "{}", self.app.msg);
+        for t in ["Voucher Series", "Enable Advanced POS Data Entry", "POS Default Party"] {
+            assert!(self.sees(t), "{t}");
+        }
+    }
+    fn counter_save(&mut self) {
+        self.key(Key::F2);
+        assert_eq!(self.dialog(), "Save this configuration ?");
+        self.key(Key::Enter);
+        assert!(self.app.msg.ends_with("saved"), "{}", self.app.msg);
+        self.app.stack.clear();
+    }
+    fn counter_billing(&mut self) {
+        self.counter_setup();
+        self.fill(&["", "", "y"]);
+        assert_eq!(self.at(), "posparty", "{}", self.app.msg);
+        self.text("cash");
+        self.key(Key::Enter);
+        if self.app.dlg.is_some() {
+            self.app.dlg = None;
+        }
+        self.counter_save();
+    }
+}
+
+#[test]
+fn a_counter_bill_starts_ready_and_each_item_goes_to_the_next_line() {
+    let mut d = Drive::company();
+    d.item();
+    d.counter_billing();
+    d.press(Key::F8, Modifiers::ALT);
+    assert_eq!((d.at().as_str(), d.sheet().text("party"), d.sheet().text("date")), ("stype", "Cash", "30-04-2026"), "{}", d.app.msg);
+    d.fill(&["", "sample i"]);
+    assert_eq!((d.at().as_str(), d.sheet().grids[0].rows[0].c[1].t.as_str()), ("0:1:0", "1"), "{}", d.app.msg);
+    d.fill(&["sample i"]);
+    assert_eq!(d.at(), "0:2:0", "{}", d.app.msg);
+    assert!(matches!(d.sheet().what, What::Voucher(VType::Sales)));
+    d.click_cell(0, 1);
+    d.fill(&["3"]);
+    assert_eq!(d.sheet().what, What::Price, "{}", d.app.msg);
+    d.fill(&["", ""]);
+    assert_eq!(d.sheet().grids[0].rows[0].c[1].t, "3");
+    d.done();
+    d.done();
+    assert!(d.dialog().ends_with("Save this voucher ?"), "{}", d.dialog());
+    d.key(Key::Enter);
+    assert!(d.app.msg.ends_with("saved"), "{}", d.app.msg);
+    assert_eq!(d.query("SELECT sum(qty) FROM voucher_item"), 4000);
+}
+
+#[test]
+fn counter_billing_can_be_switched_off_again() {
+    let mut d = Drive::company();
+    d.item();
+    d.counter_billing();
+    d.counter_setup();
+    assert_eq!((d.sheet().text("pos"), d.sheet().text("posparty")), ("Y", "Cash"), "{}", d.app.msg);
+    d.fill(&["", "", "n"]);
+    if d.app.dlg.is_none() {
+        d.counter_save();
+    } else {
+        d.key(Key::Enter);
+        d.app.stack.clear();
+    }
+    d.press(Key::F8, Modifiers::ALT);
+    assert_eq!((d.at().as_str(), d.sheet().text("party")), ("date", ""), "{}", d.app.msg);
+}
+
+#[test]
+fn the_party_of_a_counter_bill_can_still_be_changed_by_mouse() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.item();
+    d.counter_billing();
+    d.press(Key::F8, Modifiers::ALT);
+    d.click_field("Party");
+    assert_eq!(d.at(), "party", "{}", d.app.msg);
+    d.fill(&["sample c"]);
+    assert_eq!(d.sheet().text("party"), "Sample customer", "{}", d.app.msg);
+}
+
+#[test]
+fn a_cancelled_bill_is_printed_by_click_and_by_alt_p() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.item();
+    let id = d.saved_bill();
+    d.cancel_bill("wrong order");
+    d.cancelled_list();
+    d.key(Key::Enter);
+    d.frame(vec![], Modifiers::NONE);
+    let printed = |d: &Drive| -> String {
+        let folder = std::fs::read_dir(d.dir.join("Print")).ok();
+        folder.into_iter().flatten().map(|f| f.unwrap().path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("Voucher {id}_"))).map(|p| {
+            let text = std::fs::read_to_string(&p).unwrap();
+            std::fs::remove_file(p).unwrap();
+            text
+        }).collect()
+    };
+    printed(&d);
+    d.tap("Print - Alt+P");
+    assert!(printed(&d).contains("CANCELLED"), "{}", d.app.msg);
+    d.press(Key::P, Modifiers::ALT);
+    assert!(printed(&d).contains("Wrong order"), "{}", d.app.msg);
+}
+
+impl Drive {
+    fn transport_asked(&mut self, answer: &str) {
+        self.counter_setup();
+        assert!(self.sees("Input Transport Details"));
+        self.fill(&["", answer]);
+        self.counter_save();
+    }
+    fn say_yes_to_saving(&mut self) {
+        self.done();
+        self.done();
+        assert!(self.dialog().ends_with("Save this voucher ?"), "{}", self.dialog());
+        self.key(Key::Y);
+    }
+    fn window(&self) -> (&str, String) {
+        (self.sheet().title.as_str(), self.at())
+    }
+    fn kept_bill(&self) -> Option<voucher::Draft> {
+        voucher::load(self.app.db.as_ref().unwrap(), 1).ok()
+    }
+    fn printed(&self) -> String {
+        bookish::print::voucher(self.app.db.as_ref().unwrap(), 1).unwrap()
+    }
+    fn shop_with_transport() -> Drive {
+        let mut d = Drive::company();
+        d.party("sample customer", "sundry d");
+        d.item();
+        d.transport_asked("y");
+        d
+    }
+}
+
+#[test]
+fn a_sales_bill_asks_for_transport_details_after_yes_and_prints_them() {
+    let mut d = Drive::shop_with_transport();
+    d.sale();
+    d.say_yes_to_saving();
+    assert_eq!(d.window(), ("Transport Details", "transporter".into()), "{}", d.dialog());
+    assert_eq!(d.sheet().text("grdate"), "01-04-2026");
+    for t in ["Transport", "Add New", "GR/RR No.", "GR/RR Date", "Vehicle No.", "Station", "PIN Code", "OK (F2)"] {
+        assert!(d.sees(t), "{t}");
+    }
+    assert!(d.kept_bill().is_none(), "the bill must wait for the transport details");
+    d.tap("Add New");
+    assert_eq!(d.sheet().title, "Transporter Details - Add");
+    d.fill(&["quick carriers", "09abcde1234f1z5"]);
+    assert_eq!((d.window(), d.sheet().text("transporter")), (("Transport Details", "grno".into()), "Quick carriers"), "{}", d.app.msg);
+    d.fill(&["gr-17", "", "up14ab1234", "agra", "282001"]);
+    assert_eq!(d.dialog(), "Print Sales voucher ?");
+    let t = d.kept_bill().unwrap().transport.unwrap();
+    assert_eq!((t.grno.as_str(), t.grdate, t.vehicle.as_str(), t.station.as_str(), t.pin.as_str()), ("GR-17", Some(april(1)), "UP14AB1234", "Agra", "282001"));
+    let page = d.printed();
+    for t in ["Transport: <b>Quick carriers</b>", "09ABCDE1234F1Z5", "GR/RR No.: GR-17", "Vehicle No.: UP14AB1234", "Station: Agra - 282001"] {
+        assert!(page.contains(t), "{t}");
+    }
+}
+
+#[test]
+fn escape_on_transport_details_returns_to_the_bill_and_blank_details_save_by_click() {
+    let mut d = Drive::shop_with_transport();
+    d.sale();
+    d.say_yes_to_saving();
+    d.key(Key::Escape);
+    assert!(matches!(d.sheet().what, What::Voucher(_)), "{}", d.sheet().title);
+    assert!(d.kept_bill().is_none());
+    d.done();
+    assert!(d.dialog().ends_with("Save this voucher ?"), "{}", d.dialog());
+    d.key(Key::Y);
+    assert_eq!(d.sheet().title, "Transport Details");
+    d.tap("OK (F2)");
+    assert_eq!(d.dialog(), "Print Sales voucher ?", "{}", d.app.msg);
+    assert!(d.kept_bill().unwrap().transport.is_none());
+    assert!(!d.printed().contains("GR/RR"));
+}
+
+#[test]
+fn a_changed_bill_shows_its_transport_details_again() {
+    let mut d = Drive::shop_with_transport();
+    d.sale();
+    d.say_yes_to_saving();
+    d.press(Key::F3, Modifiers::NONE);
+    assert_eq!(d.sheet().title, "Transporter Details - Add", "{}", d.app.msg);
+    d.fill(&["quick carriers", ""]);
+    d.fill(&["gr-17"]);
+    d.key(Key::F2);
+    d.key(Key::N);
+    d.app.stack.clear();
+    d.listed();
+    d.key(Key::Enter);
+    d.say_yes_to_saving();
+    assert_eq!((d.sheet().title.as_str(), d.sheet().text("transporter"), d.sheet().text("grno")), ("Transport Details", "Quick carriers", "GR-17"), "{}", d.dialog());
+    d.key(Key::F2);
+    assert_eq!(d.kept_bill().unwrap().transport.unwrap().grno, "GR-17");
+}
+
+#[test]
+fn transport_details_can_be_switched_off_again() {
+    let mut d = Drive::shop_with_transport();
+    d.transport_asked("n");
+    d.sale();
+    d.say_yes_to_saving();
+    assert_eq!(d.dialog(), "Print Sales voucher ?", "{}", d.app.msg);
+}
+
+impl Drive {
+    fn users_menu(&mut self, entry: &str) {
+        self.size = egui::vec2(1366.0, 900.0);
+        self.app.stack.clear();
+        self.app.dlg = None;
+        self.frame(vec![], Modifiers::NONE);
+        if !self.sees("Users") {
+            self.tap("Administration");
+        }
+        let top = self.spot("Users").y;
+        if !self.shown().iter().any(|x| x.0 == entry && x.1.y > top) {
+            self.tap("Users");
+        }
+        self.tap(entry);
+    }
+    fn authentication_on(&mut self) {
+        self.users_menu("Modify");
+        assert_eq!(self.sheet().title, "User Authentication", "{}", self.app.msg);
+        self.fill(&["y", "owner", "owner-pass", "owner-pass"]);
+        assert!(self.dialog().ends_with("Save this configuration ?"), "{}", self.dialog());
+        self.key(Key::Y);
+        assert!(self.app.msg.ends_with("saved"), "{}", self.app.msg);
+    }
+    fn reopen(&mut self) {
+        let path = self.app.db.as_ref().unwrap().path.clone();
+        self.app.stack.clear();
+        self.app.db = None;
+        self.app.msg.clear();
+        self.app.run(vec![Cmd::OpenCompany(path)]);
+        self.frame(vec![], Modifiers::NONE);
+    }
+    fn log_in(&mut self, name: &str, password: &str) {
+        assert_eq!(self.sheet().title, "Login", "{}", self.app.msg);
+        self.fill(&[name, password]);
+    }
+}
+
+#[test]
+fn users_cannot_be_added_while_authentication_is_off() {
+    let mut d = Drive::company();
+    d.users_menu("Add");
+    assert_eq!(d.dialog(), "You are not allowed to Add User as 'User Authentication' has been disabled.");
+}
+
+#[test]
+fn a_company_with_users_opens_only_after_the_right_password() {
+    let mut d = Drive::company();
+    d.authentication_on();
+    d.reopen();
+    assert!(d.app.db.is_none(), "the company must stay shut until the login succeeds");
+    for t in ["User Name", "Password"] {
+        assert!(d.sees(t), "{t}");
+    }
+    d.log_in("owner", "wrong-pass");
+    assert_eq!(d.app.msg, "Wrong User Name or Password");
+    assert!(d.app.db.is_none());
+    d.fill(&["owner-pass"]);
+    assert!(d.app.db.is_some(), "{}", d.app.msg);
+    assert!(d.app.stack.is_empty());
+}
+
+#[test]
+fn a_password_is_shown_as_stars() {
+    let mut d = Drive::company();
+    d.authentication_on();
+    d.reopen();
+    d.fill(&["owner"]);
+    d.text("owner-pass");
+    let shown: Vec<String> = d.shown().into_iter().map(|x| x.0).collect();
+    assert!(!shown.iter().any(|t| t.contains("owner-pass")), "{shown:?}");
+    assert!(shown.iter().any(|t| !t.is_empty() && t.chars().all(|c| c == '•' || c == '*')), "{shown:?}");
+}
+
+#[test]
+fn escape_at_the_login_leaves_the_company_shut() {
+    let mut d = Drive::company();
+    d.authentication_on();
+    d.reopen();
+    d.key(Key::Escape);
+    assert!(d.app.db.is_none());
+    assert!(d.app.stack.is_empty(), "{}", d.dialog());
+}
+
+#[test]
+fn a_user_can_do_only_what_the_rights_allow() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.item();
+    d.authentication_on();
+    d.users_menu("Add");
+    assert_eq!(d.sheet().title, "Add User", "{}", d.app.msg);
+    for t in ["User Name", "Password", "Re-check Password", "Add Vouchers", "Modify Vouchers", "Delete / Cancel Vouchers", "Add / Modify Masters", "Delete Masters", "View Reports", "Modify Company", "Change Configuration", "Backup / Restore Data"] {
+        assert!(d.sees(t), "{t}");
+    }
+    d.fill(&["clerk", "clerk-pass", "other-pass"]);
+    d.key(Key::F2);
+    assert_eq!(d.app.msg, "Password and Re-check Password do not match");
+    d.click_field("Re-check Password");
+    d.fill(&["clerk-pass"]);
+    d.key(Key::F2);
+    d.key(Key::Y);
+    assert!(d.app.msg.ends_with("saved"), "{}", d.app.msg);
+    d.users_menu("List");
+    assert_eq!(d.dialog(), "Owner (Super User)\nClerk");
+    d.tap("OK");
+    d.reopen();
+    d.log_in("clerk", "clerk-pass");
+    d.app.stack.clear();
+    d.sale();
+    d.done();
+    d.done();
+    d.key(Key::Y);
+    assert!(d.app.msg.contains("saved"), "{}", d.app.msg);
+    d.key(Key::N);
+    d.app.stack.clear();
+    for a in [Act::Master(Master::Account, Op::Add), Act::Voucher(VType::Sales, Op::Modify), Act::Report(Report::BalanceSheet), Act::Company, Act::Options, Act::Backup, Act::UserAdd] {
+        d.app.msg.clear();
+        d.app.run(vec![Cmd::Act(a)]);
+        assert!(d.app.stack.is_empty() && d.app.msg.starts_with("You do not have the right"), "{a:?}: {}", d.app.msg);
+    }
+}
+
+#[test]
+fn authentication_can_be_switched_off_again_by_the_superuser() {
+    let mut d = Drive::company();
+    d.authentication_on();
+    d.users_menu("Modify");
+    assert_eq!(d.sheet().title, "Modify User", "{}", d.app.msg);
+    d.fill(&["owner"]);
+    assert_eq!(d.sheet().title, "User Authentication", "{}", d.app.msg);
+    d.fill(&["n"]);
+    d.key(Key::F2);
+    assert!(d.dialog().contains("remove every user"), "{}", d.dialog());
+    d.key(Key::Y);
+    d.reopen();
+    assert!(d.app.db.is_some(), "{}", d.app.msg);
+}
+
+#[test]
+fn a_user_without_those_rights_cannot_change_or_delete_a_saved_voucher() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.sale_for_keys();
+    let db = d.app.db.as_mut().unwrap();
+    db.save_user(0, "owner", Some("owner-pass"), true, "").unwrap();
+    db.save_user(0, "clerk", Some("clerk-pass"), false, "add,reports").unwrap();
+    d.reopen();
+    d.log_in("clerk", "clerk-pass");
+    let kept = |d: &Drive| d.app.db.as_ref().unwrap().conn.query_row("SELECT COUNT(*), MAX(narration) FROM voucher", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))).unwrap();
+    let before = kept(&d);
+    d.open_report_box(Report::DayBook);
+    d.key(Key::F2);
+    d.key(Key::F8);
+    d.key(Key::Y);
+    assert_eq!(d.app.msg, "You do not have the right to do this");
+    assert_eq!(kept(&d), before);
+    d.app.msg.clear();
+    d.key(Key::Enter);
+    d.done();
+    d.done();
+    d.key(Key::Y);
+    assert_eq!(d.app.msg, "You do not have the right to do this");
+    assert_eq!(kept(&d), before);
+}
+
+#[test]
+fn one_user_can_be_deleted_and_can_no_longer_log_in() {
+    let mut d = Drive::company();
+    let db = d.app.db.as_mut().unwrap();
+    db.save_user(0, "owner", Some("owner-pass"), true, "").unwrap();
+    db.save_user(0, "clerk", Some("clerk-pass"), false, "add").unwrap();
+    d.reopen();
+    d.log_in("owner", "owner-pass");
+    d.users_menu("Modify");
+    d.fill(&["clerk"]);
+    assert!(d.texts().iter().any(|x| x.0 == "F8 - Delete"));
+    d.tap("F8 - Delete");
+    assert_eq!(d.dialog(), "Delete the user clerk ?");
+    d.key(Key::Y);
+    assert_eq!(d.app.msg, "User clerk deleted");
+    assert!(d.app.stack.is_empty());
+    d.reopen();
+    d.log_in("clerk", "clerk-pass");
+    assert_eq!(d.app.msg, "Wrong User Name or Password");
+    assert!(d.app.db.is_none());
+}
+
+impl Drive {
+    fn pdc_company() -> Drive {
+        let mut d = Drive::company();
+        d.party("sample customer", "sundry d");
+        d.party("main bank", "bank acc");
+        d.app.db.as_mut().unwrap().set_options(&[("pdc".into(), true)]).unwrap();
+        d
+    }
+    fn receipt(&mut self, kind: &str, on: &str, mode: &str) {
+        self.app.stack.clear();
+        self.app.dlg = None;
+        self.app.run(vec![Cmd::Act(Act::Voucher(VType::Receipt, Op::Add))]);
+        self.frame(vec![], Modifiers::NONE);
+        self.fill(&["", kind]);
+        if kind == "PDC" {
+            self.fill(&[on]);
+        }
+        self.fill(&[mode, "", "sample", "1000"]);
+        self.finish();
+    }
+    fn finish(&mut self) {
+        for _ in 0..6 {
+            if self.app.dlg.is_some() {
+                break;
+            }
+            self.key(Key::F2);
+        }
+        self.key(Key::Y);
+    }
+    fn owed(&self, name: &str) -> i64 {
+        let id = self.account(name);
+        self.app.db.as_ref().unwrap().conn.query_row("SELECT coalesce(sum(amount),0) FROM entry WHERE account_id=?", [id], |r| r.get(0)).unwrap()
+    }
+    fn dates(&self) -> Vec<String> {
+        let db = self.app.db.as_ref().unwrap();
+        let mut s = db.conn.prepare("SELECT date FROM voucher ORDER BY id").unwrap();
+        let all = s.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        all
+    }
+    fn regularize_menu(&mut self) {
+        self.size = egui::vec2(1366.0, 900.0);
+        self.app.stack.clear();
+        self.app.dlg = None;
+        self.app.msg.clear();
+        self.frame(vec![], Modifiers::NONE);
+        if !self.sees("Administration") {
+            self.tap("Menu");
+        }
+        if !self.sees("Miscellaneous Data Entry") {
+            self.tap("Administration");
+        }
+        if !self.sees("Regularize PDC") {
+            self.tap("Miscellaneous Data Entry");
+        }
+        self.tap("Regularize PDC");
+    }
+}
+
+#[test]
+fn post_dated_fields_appear_only_when_the_feature_is_on() {
+    let mut d = Drive::company();
+    d.app.run(vec![Cmd::Act(Act::Voucher(VType::Receipt, Op::Add))]);
+    d.frame(vec![], Modifiers::NONE);
+    assert!(!d.sees("PDC Date"));
+    d.app.stack.clear();
+    d.app.run(vec![Cmd::Act(Act::Options)]);
+    d.frame(vec![], Modifiers::NONE);
+    assert!(d.sees("Post Dated Cheques (Payment/Receipt)"));
+    d.click_field("Post Dated Cheques (Payment/Receipt)");
+    d.text("y");
+    d.key(Key::F2);
+    d.key(Key::Y);
+    d.app.stack.clear();
+    d.app.run(vec![Cmd::Act(Act::Voucher(VType::Receipt, Op::Add))]);
+    d.frame(vec![], Modifiers::NONE);
+    let seen = d.shown();
+    assert!(d.sees("Type") && d.sees("PDC Date"), "{} | {} | {seen:?}", d.app.msg, d.app.db.as_ref().unwrap().option("pdc"));
+}
+
+#[test]
+fn a_post_dated_receipt_needs_a_bank() {
+    let mut d = Drive::pdc_company();
+    d.receipt("PDC", "15-05-2026", "cas");
+    assert_eq!(d.app.msg, "Bank Account is missing in this PDC voucher.");
+    assert!(d.dates().is_empty());
+}
+
+#[test]
+fn a_post_dated_receipt_stays_out_of_the_accounts_until_regularized() {
+    let mut d = Drive::pdc_company();
+    d.receipt("PDC", "15-05-2026", "main bank");
+    assert_eq!(d.dates(), vec!["2026-04-01"], "{}", d.app.msg);
+    assert_eq!((d.owed("Sample customer"), d.owed("Main bank")), (0, 0));
+    d.regularize_menu();
+    assert_eq!(d.sheet().title, "PDC Details", "{}", d.app.msg);
+    assert!(d.sees("PDC Start Date") && d.sees("PDC End Date"));
+    d.key(Key::F2);
+    for t in ["Bank Name", "PDC Date", "Type", "Vch No.", "Account", "PDC Issued", "PDC Receipt", "Retain Voucher Date", "Main bank", "15-05-2026", "Sample customer"] {
+        assert!(d.sees(t), "{t}");
+    }
+    let left = d.texts().into_iter().find(|t| t.0 == "Bank Name").unwrap().1.left();
+    assert!((d.texts().into_iter().find(|t| t.0 == "Main bank").unwrap().1.left() - left).abs() < 6.0, "names line up on the left");
+    d.text("y");
+    d.tap("Regularize (F2)");
+    assert_eq!(d.app.msg, "Vouchers regularized successfully");
+    assert_eq!(d.dates(), vec!["2026-05-15"]);
+    assert_eq!((d.owed("Sample customer"), d.owed("Main bank")), (-100000, 100000));
+}
+
+#[test]
+fn regularizing_can_retain_the_voucher_date() {
+    let mut d = Drive::pdc_company();
+    d.receipt("PDC", "15-05-2026", "main bank");
+    d.regularize_menu();
+    d.key(Key::F2);
+    d.click_field("Retain Voucher Date");
+    d.text("y");
+    d.key(Key::Enter);
+    d.text("y");
+    d.key(Key::F2);
+    assert_eq!(d.dates(), vec!["2026-04-01"], "{}", d.app.msg);
+    assert_eq!(d.owed("Main bank"), 100000);
+}
+
+#[test]
+fn a_waiting_cheque_can_be_found_and_deleted_from_the_modify_list() {
+    let mut d = Drive::pdc_company();
+    d.receipt("PDC", "15-05-2026", "main bank");
+    d.app.stack.clear();
+    d.app.run(vec![Cmd::Act(Act::Voucher(VType::Receipt, Op::Modify))]);
+    d.frame(vec![], Modifiers::NONE);
+    assert!(d.shown().iter().any(|x| x.0.starts_with("PDC 15-05-2026")), "{:?}", d.shown());
+    d.key(Key::Enter);
+    let seen = d.shown();
+    assert!(matches!(d.app.stack.last(), Some(Screen::Sheet(_))), "{} | {seen:?}", d.app.msg);
+    assert_eq!((d.sheet().text("pdctype"), d.sheet().text("pdcdate")), ("PDC", "15-05-2026"));
+    d.key(Key::F8);
+    d.key(Key::Y);
+    assert!(d.dates().is_empty(), "{}", d.app.msg);
+}
+
+impl Drive {
+    fn post(&mut self, vtype: VType, on: u32, debit: &str, credit: &str, amount: i64) {
+        let side = |name: &str, amount| voucher::Entry { account_id: self.account(name), amount, note: String::new() };
+        let entries = vec![side(debit, amount), side(credit, -amount)];
+        let d = voucher::Draft { entries, ..voucher::Draft::new(vtype, april(on)) };
+        voucher::save(self.app.db.as_mut().unwrap(), &d).unwrap();
+    }
+    fn fifo_company() -> Drive {
+        let mut d = Drive::company();
+        d.party("sample customer", "sundry d");
+        d.party("sample opening", "sundry d");
+        d.party("sample advisor", "sundry c");
+        d.party("main bank", "bank acc");
+        d.party("work done", "income (d");
+        let id = d.account("Sample opening");
+        d.app.db.as_ref().unwrap().conn.execute("UPDATE account SET opening=100000 WHERE id=?", [id]).unwrap();
+        d.post(VType::Journal, 1, "Sample customer", "Work done", 63720);
+        d.post(VType::Journal, 1, "Sample customer", "Work done", 12038);
+        d.post(VType::Receipt, 1, "Main bank", "Sample customer", 31000);
+        d.post(VType::Journal, 1, "Work done", "Sample advisor", 3000000);
+        d
+    }
+    fn fifo_menu(&mut self, entry: &str) {
+        self.size = egui::vec2(1366.0, 900.0);
+        self.app.stack.clear();
+        self.app.dlg = None;
+        self.app.msg.clear();
+        self.frame(vec![], Modifiers::NONE);
+        if !self.sees("Display") {
+            self.tap("Menu");
+        }
+        if !self.sees("Outstanding Analysis") {
+            self.tap("Display");
+        }
+        if !self.scrolled_to(entry) {
+            self.tap("Outstanding Analysis");
+        }
+        self.tap(entry);
+    }
+    fn fifo_all(&mut self, entry: &str, shown: &str) {
+        self.fifo_menu(entry);
+        self.fill(&["all", shown]);
+        self.key(Key::F2);
+    }
+    fn lines(&self) -> Vec<String> {
+        self.tab().table.rows.iter().map(|r| r.cells.join("|")).collect()
+    }
+}
+
+#[test]
+fn fifo_bills_ask_the_same_questions_in_the_same_order() {
+    let mut d = Drive::fifo_company();
+    d.fifo_menu("Bills Receivable (FIFO Basis)");
+    assert!(d.sees("Generate Report for") && d.sees("All Parties") && d.sees("One Party"));
+    d.fill(&["all"]);
+    assert!(d.sees("Report to be shown") && d.sees("Bill-Wise") && d.sees("Summary Only"));
+    d.fill(&["bill"]);
+    assert!(d.sees("Bills Receivables (FIFO Basis)") && d.sees("Party Status as on") && d.sees("Account to be shown by"));
+    assert_eq!((d.sheet().text("to"), d.sheet().text("show")), ("01-04-2026", "Name"));
+    d.key(Key::Escape);
+    assert!(d.sees("Report to be shown"), "Esc goes back one question");
+    d.key(Key::Escape);
+    assert!(d.sees("Generate Report for"));
+}
+
+#[test]
+fn fifo_receivable_sets_receipts_against_the_oldest_bills() {
+    let mut d = Drive::fifo_company();
+    d.post(VType::Journal, 15, "Work done", "Main bank", 100);
+    d.fifo_all("Bills Receivable (FIFO Basis)", "bill");
+    assert_eq!(d.tab().table.title, "Bills Receivables (FIFO Basis)");
+    assert_eq!(d.tab().table.period, "Status as On : 15-04-2026");
+    assert_eq!(d.tab().table.columns.iter().map(|c| c.0).collect::<Vec<_>>(), ["Account", "Date", "Type", "Bill No.", "Bill Amt.", "Pending Amt", "Days"]);
+    assert_eq!(d.lines(), [
+        "Sample customer|01-04-2026|Jrnl||637.20|327.20|14",
+        "|01-04-2026|Jrnl||120.38|120.38|14",
+        "|||Total|757.58|447.58|",
+        "||||||",
+        "Sample opening|01-04-2026|OpBl|||1,000.00|14",
+        "|||Total||1,000.00|",
+        "||||757.58|1,447.58|",
+    ]);
+}
+
+#[test]
+fn an_overpaid_customer_moves_to_fifo_payable() {
+    let mut d = Drive::fifo_company();
+    d.post(VType::Receipt, 15, "Main bank", "Sample opening", 120000);
+    d.fifo_all("Bills Receivable (FIFO Basis)", "bill");
+    assert!(!d.lines().iter().any(|l| l.starts_with("Sample opening")), "{:?}", d.lines());
+    d.fifo_all("Bills Payable (FIFO Basis)", "bill");
+    assert_eq!(d.tab().table.title, "Bills Payables (FIFO Basis)");
+    assert!(d.lines().contains(&"Sample opening|15-04-2026|Rcpt||1,200.00|200.00|".to_string()), "{:?}", d.lines());
+    assert!(d.lines().contains(&"Sample advisor|01-04-2026|Jrnl||30,000.00|30,000.00|14".to_string()), "{:?}", d.lines());
+}
+
+#[test]
+fn fifo_summary_and_one_party_views() {
+    let mut d = Drive::fifo_company();
+    d.fifo_all("Bills Receivable (FIFO Basis)", "summary");
+    assert_eq!(d.tab().table.columns.iter().map(|c| c.0).collect::<Vec<_>>(), ["Account", "Pending Amt"]);
+    assert_eq!(d.lines(), ["Sample customer|447.58", "Sample opening|1,000.00", "|1,447.58"]);
+    d.fifo_menu("Bills Receivable (FIFO Basis)");
+    d.fill(&["one"]);
+    assert!(d.sees("Select Party") && d.sees("Party Status as on"));
+    d.fill(&["sample cus"]);
+    d.key(Key::F2);
+    assert_eq!(d.tab().table.columns.iter().map(|c| c.0).collect::<Vec<_>>(), ["Date", "Type", "Bill No.", "Bill Amt.", "Pending Amt", "Days"]);
+    assert_eq!(d.tab().table.period, "Account : Sample customer   Status as On : 01-04-2026");
+    assert_eq!(d.lines(), ["01-04-2026|Jrnl||637.20|327.20|", "01-04-2026|Jrnl||120.38|120.38|", "|||757.58|447.58|"]);
+}
+
+impl Drive {
+    fn age_all(&mut self, entry: &str, on: &str) {
+        self.fifo_menu(entry);
+        self.fill(&["party w", "all"]);
+        self.fill(&[on]);
+        self.key(Key::F2);
+    }
+}
+
+const AGES: [&str; 6] = ["( 0 - 30 ) Days", "( 31 - 60 ) Days", "( 61 - 90 ) Days", "( 91 - 120 ) Days", "( 121 - 150 ) Days", "(>= 151) Days"];
+
+#[test]
+fn fifo_ageing_asks_the_same_questions() {
+    let mut d = Drive::fifo_company();
+    d.fifo_menu("Ageing Receivables (FIFO Basis)");
+    assert!(d.sees("Report to be shown") && d.sees("Party Wise") && d.sees("Party Group Wise"));
+    d.fill(&["party w"]);
+    assert!(d.sees("Generate Report for") && d.sees("All Parties") && d.sees("One Party"));
+    d.fill(&["all"]);
+    assert!(d.sees("Ageing Receivables (FIFO Basis)") && d.sees("Party Status as on") && d.sees("Account to be shown by"));
+    d.key(Key::Escape);
+    assert!(d.sees("Generate Report for"));
+    d.key(Key::Escape);
+    assert!(d.sees("Report to be shown"));
+    d.fill(&["party g"]);
+    assert!(d.sees("Party Group Status as on") && !d.sees("Account to be shown by"));
+}
+
+#[test]
+fn fifo_ageing_moves_to_the_next_column_on_the_thirty_first_day() {
+    let mut d = Drive::fifo_company();
+    d.age_all("Ageing Receivables (FIFO Basis)", "01-05-2026");
+    let t = &d.tab().table;
+    assert_eq!(t.title, "Ageing Receivables (FIFO Basis)");
+    assert_eq!(t.period, "All Accounts      Account Status as on : 01-05-2026");
+    assert_eq!(t.columns.iter().map(|c| c.0).collect::<Vec<_>>(), [&["Party Details", "Closing Amt"][..], &AGES[..]].concat());
+    assert_eq!(d.lines(), ["Sample customer|447.58|447.58|||||", "Sample opening|1,000.00|1,000.00|||||", "|1,447.58|1,447.58|0.00|0.00|0.00|0.00|0.00"]);
+    d.age_all("Ageing Receivables (FIFO Basis)", "02-05-2026");
+    assert_eq!(d.lines()[0], "Sample customer|447.58||447.58||||");
+    d.age_all("Ageing Receivables (FIFO Basis)", "31-03-2027");
+    assert_eq!(d.lines()[0], "Sample customer|447.58||||||447.58");
+    d.age_all("Ageing Payables (FIFO Basis)", "01-04-2026");
+    assert_eq!(d.lines()[0], "Sample advisor|30,000.00|30,000.00|||||");
+}
+
+#[test]
+fn fifo_ageing_for_one_party_and_by_group() {
+    let mut d = Drive::fifo_company();
+    d.fifo_menu("Ageing Receivables (FIFO Basis)");
+    d.fill(&["party w", "one", "sample cus"]);
+    d.key(Key::F2);
+    assert_eq!(d.tab().table.columns[0].0, "Closing Amt");
+    assert_eq!(d.tab().table.period, "Account : Sample customer      Account Status as on : 01-04-2026");
+    assert_eq!(d.lines()[0], "447.58|447.58|||||");
+    d.fifo_menu("Ageing Receivables (FIFO Basis)");
+    d.fill(&["party g"]);
+    d.key(Key::F2);
+    assert_eq!(d.tab().table.columns[0].0, "Group");
+    assert_eq!(d.tab().table.period, "All Account Groups      Account Status as on : 01-04-2026");
+    assert_eq!(d.lines(), ["Sundry Debtors|1,447.58|1,447.58|||||", "|1,447.58|1,447.58|0.00|0.00|0.00|0.00|0.00"]);
+}
+
+#[test]
+fn enter_on_an_ageing_row_opens_that_partys_fifo_bills() {
+    let mut d = Drive::fifo_company();
+    d.age_all("Ageing Receivables (FIFO Basis)", "02-05-2026");
+    d.key(Key::Enter);
+    assert_eq!(d.tab().table.title, "Bills Receivables (FIFO Basis)");
+    assert_eq!(d.tab().table.period, "Account : Sample customer   Status as On : 02-05-2026");
+    d.key(Key::Escape);
+    assert_eq!(d.tab().table.title, "Ageing Receivables (FIFO Basis)");
+}
+
+const SIDE: f32 = 300.0;
+
+impl Drive {
+    fn left_of_content(&mut self, name: &str) -> bool {
+        self.shown().iter().any(|x| x.0 == name && x.1.x < SIDE)
+    }
+    fn middle_of_content(&self) -> egui::Pos2 {
+        egui::pos2(SIDE + (self.size.x - SIDE) / 2.0, self.size.y / 2.0)
+    }
+    fn wait(&mut self, seconds: u32) {
+        for _ in 0..seconds * 60 {
+            self.frame(vec![], Modifiers::NONE);
+        }
+    }
+    fn fills(&mut self) -> Vec<egui::Color32> {
+        fn walk(s: &egui::Shape, out: &mut Vec<egui::Color32>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Rect(r) => out.push(r.fill),
+                _ => {}
+            }
+        }
+        let input = RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)), focused: true, ..Default::default() };
+        let app = &mut self.app;
+        let mut out = vec![];
+        for s in self.ctx.run(input, |c| app.ui(c)).shapes {
+            walk(&s.shape, &mut out);
+        }
+        out
+    }
+}
+
+#[test]
+fn the_sidebar_stays_beside_the_screen_being_worked_on() {
+    let mut d = Drive::company();
+    d.press(Key::F1, Modifiers::ALT);
+    assert!(!d.app.menu_shown(), "the keyboard is on the entry screen");
+    assert!(d.left_of_content("Transactions") && d.left_of_content("Display"));
+    let title = d.spot("Add Account");
+    assert!(title.x > SIDE, "{title:?}");
+    assert!(d.spot("Name").x > SIDE);
+}
+
+#[test]
+fn a_click_on_the_sidebar_works_while_a_screen_is_open() {
+    let mut d = Drive::company();
+    d.press(Key::F1, Modifiers::ALT);
+    d.tap("Display");
+    assert!(d.app.menu_shown(), "the sidebar takes the keyboard");
+    d.tap("Account Books");
+    assert!(d.sees("Day Book"));
+    assert!(matches!(d.app.stack.last(), Some(Screen::Sheet(_))), "the entry is still open");
+}
+
+#[test]
+fn a_click_on_the_screen_takes_the_keyboard_back_from_the_sidebar() {
+    let mut d = Drive::company();
+    d.press(Key::F1, Modifiers::ALT);
+    d.tap("Display");
+    d.tap("Name");
+    assert!(!d.app.menu_shown());
+}
+
+#[test]
+fn sidebar_rows_have_room() {
+    let mut d = Drive::company();
+    d.tap("Transactions");
+    let (a, b) = (d.spot("Sales"), d.spot("Purchase"));
+    assert!(b.y - a.y >= 33.0, "{}", b.y - a.y);
+}
+
+#[test]
+fn a_problem_is_shown_in_the_middle_of_the_screen_until_the_next_key() {
+    let mut d = Drive::new();
+    d.press(Key::F8, Modifiers::ALT);
+    let msg = d.app.msg.clone();
+    assert!(!msg.is_empty());
+    d.wait(8);
+    let at = d.spot(&msg);
+    let mid = d.middle_of_content();
+    assert!((at.x - mid.x).abs() < 40.0 && (at.y - mid.y).abs() < 120.0, "{at:?} {mid:?}");
+    d.key(Key::ArrowDown);
+    assert!(!d.sees(&msg));
+}
+
+#[test]
+fn a_saved_message_goes_away_on_its_own() {
+    let mut d = Drive::company();
+    assert!(d.sees("test traders is open") || d.sees("Test traders is open"), "{}", d.app.msg);
+    d.wait(6);
+    assert!(!d.sees("Test traders is open"));
+}
+
+#[test]
+fn the_main_colour_is_teal() {
+    let mut d = Drive::company();
+    let fills = d.fills();
+    assert!(fills.contains(&egui::Color32::from_rgb(18, 63, 61)), "top bar");
+    assert!(fills.contains(&egui::Color32::from_rgb(15, 118, 110)), "highlight");
+    assert!(!fills.contains(&egui::Color32::from_rgb(200, 90, 20)), "no orange left");
+}
+
+impl Drive {
+    fn rect_of(&mut self, name: &str) -> egui::Rect {
+        self.texts().into_iter().rev().find(|t| t.0 == name).unwrap_or_else(|| panic!("{name} is not on the screen")).1
+    }
+}
+
+#[test]
+fn no_menu_row_is_shown_half_hidden() {
+    let mut d = Drive::company();
+    d.tap("Transactions");
+    for size in [egui::vec2(1366.0, 768.0), egui::vec2(1456.0, 819.0), egui::vec2(1920.0, 1080.0)] {
+        d.size = size;
+        d.wait(1);
+        let half: Vec<String> = d.texts().into_iter().filter(|t| t.1.left() < SIDE && t.2.width() < SIDE && t.2.height() > 1.0 && t.2.height() < 29.0).map(|t| t.0).collect();
+        assert!(half.is_empty(), "{size:?}: {half:?}");
+    }
+}
+
+#[test]
+fn a_form_has_its_title_and_buttons_in_line_with_its_fields() {
+    let mut d = Drive::company();
+    d.press(Key::F1, Modifiers::ALT);
+    let head = d.sheet().head.clone();
+    let left = head.iter().map(|f| f.at.0).fold(f32::MAX, f32::min);
+    let right = head.iter().map(|f| f.at.0 + f.at.2 + f.at.3).fold(0.0, f32::max);
+    let mid = SIDE + 12.0 + (left + right) / 2.0;
+    let title = d.spot("Add Account");
+    let (save, quit) = (d.spot("Save (F2)"), d.spot("Quit (Esc)"));
+    assert!((title.x - mid).abs() < 20.0, "title {title:?} fields {mid}");
+    assert!(((save.x + quit.x) / 2.0 - mid).abs() < 20.0, "buttons {save:?} {quit:?} fields {mid}");
+}
+
+#[test]
+fn a_short_report_keeps_amounts_near_names() {
+    let mut d = Drive::company();
+    d.size = egui::vec2(1920.0, 1080.0);
+    d.post(VType::Journal, 1, "Cash", "Sales", 100_000);
+    d.app.run(vec![Cmd::Act(Act::Report(Report::TrialBalance))]);
+    if matches!(d.app.stack.last(), Some(Screen::Sheet(_))) {
+        d.key(Key::F2);
+    }
+    let t = &d.tab().table;
+    assert!(t.columns.len() >= 2, "{:?}", t.columns);
+    let (name, last) = (t.columns[0].0, t.columns[t.columns.len() - 1].0);
+    let (a, b) = (d.rect_of(name), d.rect_of(last));
+    assert!(b.right() - a.left() < 1150.0, "{name} {a:?} {last} {b:?}");
+}
+
+#[test]
+fn field_names_are_dark_grey_and_the_field_being_typed_in_is_tinted() {
+    let mut d = Drive::company();
+    d.press(Key::F1, Modifiers::ALT);
+    d.wait(1);
+    assert_eq!(bookish::ui::sheet::LABEL, egui::Color32::from_rgb(64, 70, 80));
+    assert!(d.fills().contains(&egui::Color32::from_rgb(232, 245, 243)), "the active field");
+}
+
+#[test]
+fn the_home_screen_lists_the_daily_entries_and_their_keys() {
+    let mut d = Drive::company();
+    for (name, key) in [("Add Sales", "Alt + F8"), ("Add Purchase", "Alt + F9"), ("Add Payment", "Alt + F5"), ("Add Receipt", "Alt + F6"), ("Add Journal", "Alt + F7")] {
+        let all = d.shown();
+        assert!(all.iter().any(|x| x.0 == name && x.1.x > SIDE) && all.iter().any(|x| x.0 == key && x.1.x > SIDE), "{name} {key}");
+    }
+    let sales = d.shown().into_iter().find(|x| x.0 == "Add Sales" && x.1.x > SIDE).unwrap().1;
+    d.click(sales.x, sales.y);
+    assert_eq!(d.sheet().title, "Add Sales Voucher");
+}
+
+#[test]
+fn a_saved_message_does_not_cover_the_work() {
+    let mut d = Drive::company();
+    let at = d.spot("Test traders is open");
+    assert!(at.y > d.size.y * 0.75, "{at:?}");
 }

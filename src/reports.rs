@@ -15,6 +15,7 @@ pub enum Master {
     Bom,
     Series,
     TaxCategory,
+    TdsCategory,
     Simple(crate::db::Simple),
 }
 
@@ -30,6 +31,7 @@ pub enum Link {
     Party(i64),
     Sold(i64),
     Bills(i64),
+    Pending(i64, bool),
     Batches(i64),
     Serial(i64),
 }
@@ -118,6 +120,14 @@ reports! {
     BankStatement "Bank Reconciliation Statement";
     Receivable "Bills Receivable";
     Payable "Bills Payable";
+    FifoReceivable "Bills Receivables (FIFO Basis)";
+    FifoReceivableSummary "Bills Receivables (FIFO Basis)";
+    FifoPayable "Bills Payables (FIFO Basis)";
+    FifoPayableSummary "Bills Payables (FIFO Basis)";
+    FifoAgeReceivable "Ageing Receivables (FIFO Basis)";
+    FifoAgeReceivableGroups "Ageing Receivables (FIFO Basis)";
+    FifoAgePayable "Ageing Payables (FIFO Basis)";
+    FifoAgePayableGroups "Ageing Payables (FIFO Basis)";
     AgeingReceivable "Ageing Analysis ( Receivables )";
     AgeingPayable "Ageing Analysis ( Payables )";
     StockStatus "Stock Status";
@@ -136,6 +146,7 @@ reports! {
     GstHsn "HSN Summary";
     Gst3b "GSTR-3B";
     AuditLog "Audit Trail";
+    TdsDeductions "TDS Deduction Details (Non-Salary)";
     BalanceSheetV "Balance Sheet (Vertical)";
     ProfitLossV "Profit & Loss A/c (Vertical)";
     TrialGrouped "Trial Balance (Grouped)";
@@ -234,9 +245,13 @@ impl Report {
     pub fn needs_item(self) -> bool {
         matches!(self, Report::StockLedger | Report::ItemMonthly | Report::SalesItemParties | Report::PurcItemParties | Report::ProfitItemBills)
     }
+    pub fn fifo(self) -> bool {
+        use Report::*;
+        matches!(self, FifoReceivable | FifoReceivableSummary | FifoPayable | FifoPayableSummary | FifoAgeReceivable | FifoAgeReceivableGroups | FifoAgePayable | FifoAgePayableGroups)
+    }
     pub fn point(self) -> bool {
         use Report::*;
-        matches!(
+        self.fifo() || matches!(
             self,
             BalanceSheet | BalanceSheetV | TrialBalance | TrialGrouped | Receivable | Payable | AmountReceivable | AmountPayable | StockStatus | StockGrouped
                 | StockHsn | StockTax | Reorder | NegativeStock | PendingOrders | Ratios | OpeningTrial | OpeningStock | MasterStats
@@ -650,7 +665,7 @@ fn bank_name(db: &Db, f: &Filter) -> Res<String> {
     db.conn.query_row("SELECT name FROM account WHERE id=?", [f.account], |r| r.get(0)).map_err(e2s)
 }
 
-fn short_type(v: Option<VType>) -> &'static str {
+pub(crate) fn short_type(v: Option<VType>) -> &'static str {
     use VType::*;
     match v {
         None => "OpBl",
@@ -837,7 +852,7 @@ fn bills(db: &Db, f: &Filter, vt: VType) -> Res<Table> {
     Ok(t)
 }
 
-fn slab(late: i64, slabs: usize) -> usize {
+pub(crate) fn slab(late: i64, slabs: usize) -> usize {
     (((late.max(1) - 1) / 30) as usize).min(slabs - 1)
 }
 
@@ -1437,7 +1452,7 @@ fn numbering(db: &Db, report: Report, f: &Filter) -> Res<Table> {
     let mut s = db
         .conn
         .prepare(
-            "SELECT v.id,v.date,v.number,coalesce(v.series_id,0),coalesce(s.name,'Main'),coalesce(a.name,''),v.fy,v.cancelled FROM voucher v
+            "SELECT v.id,v.date,v.number,coalesce(v.series_id,0),coalesce(s.name,'Main'),coalesce(a.name,''),v.fy,v.cancelled=1 FROM voucher v
              LEFT JOIN voucher_series s ON s.id=v.series_id LEFT JOIN account a ON a.id=v.party_id WHERE ?1='' OR v.vtype=?1 ORDER BY v.date,v.id",
         )
         .map_err(e2s)?;
@@ -1990,6 +2005,8 @@ pub fn run(db: &Db, report: Report, f: &Filter) -> Res<Table> {
         AgeingReceivable | AgeingPayable => ageing(db, f, report),
         BankAll | BankUncleared | BankCleared => bank_list(db, f, report),
         BankStatement => bank_statement(db, f),
+        FifoReceivable | FifoReceivableSummary | FifoPayable | FifoPayableSummary => crate::fifo::run(db, f, report),
+        FifoAgeReceivable | FifoAgeReceivableGroups | FifoAgePayable | FifoAgePayableGroups => crate::fifo::ageing(db, f, report),
         Receivable => bills(db, f, VType::Sales),
         Payable => bills(db, f, VType::Purchase),
         StockStatus => stock_status(db, f, false),
@@ -2008,13 +2025,14 @@ pub fn run(db: &Db, report: Report, f: &Filter) -> Res<Table> {
         BatchStock | BatchExpiring => crate::batch::run(db, report, f),
         SerialStock | SerialHistory => crate::serial::run(db, report, f),
         AuditLog => audit(db, f),
+        TdsDeductions => crate::tds::report(db, f),
         ProfitBills | ProfitParties | ProfitParty | ProfitItems | ProfitSold | ProfitItemBills => profit::run(db, report, f),
         _ => match crate::analysis::form(report) {
             Some(form) => crate::analysis::run(db, report, form, f),
             None => analysis(db, f, report),
         },
     }?;
-    if report == PriceList || report.batch() || report.serial() {
+    if report == PriceList || report.batch() || report.serial() || report.fifo() {
         return Ok(t);
     }
     let more = std::mem::take(&mut t.period);

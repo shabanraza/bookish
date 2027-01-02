@@ -552,7 +552,7 @@ fn restoring_never_changes_the_backup() {
 
     let odd = bk.join("odd.db");
     std::fs::copy(&current, &odd).unwrap();
-    rusqlite::Connection::open(&odd).unwrap().execute_batch("PRAGMA user_version=11;").unwrap();
+    rusqlite::Connection::open(&odd).unwrap().execute_batch("PRAGMA user_version=15;").unwrap();
     let text = bk.join("text.db");
     std::fs::write(&text, "not a database").unwrap();
     for bad in [odd, text] {
@@ -744,7 +744,7 @@ fn a_version_four_company_keeps_its_figures() {
     let path = t.db.path.clone();
     t.db = Db::open(&path).unwrap();
     assert_eq!(figures(&t), before);
-    assert_eq!(t.db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 10);
+    assert_eq!(t.db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 14);
     assert_eq!(std::fs::read_dir(t.dir.join("Backups")).unwrap().count(), 1);
 }
 
@@ -765,7 +765,7 @@ fn a_version_five_company_is_copied_then_gets_price_levels() {
     t.db.conn.execute_batch("ALTER TABLE item DROP COLUMN min_level; DROP TABLE price_level; PRAGMA user_version=5;").unwrap();
     let path = t.db.path.clone();
     t.db = Db::open(&path).unwrap();
-    assert_eq!(t.db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 10);
+    assert_eq!(t.db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 14);
     assert_eq!(load(&t.db, s).unwrap(), before);
     let mut i = item_of(&t, t.item);
     i.levels = vec![Level { sale: true, cat: "A".into(), price: 950, ..Default::default() }];
@@ -870,7 +870,7 @@ fn a_cancelled_voucher_gives_everything_back_and_keeps_its_number() {
     assert_eq!(sold(&mut t, 0, on).1, "2/2025-26");
     let e = save(&mut t.db, &d).unwrap_err();
     assert!(e.contains("Alt + X"), "{e}");
-    assert!(bookish::print::voucher(&t.db, id).unwrap_err().contains("cancelled"));
+    assert!(bookish::print::voucher(&t.db, id).unwrap().contains("CANCELLED"));
     let n: i64 = t.db.conn.query_row("SELECT count(*) FROM audit WHERE action='Cancel' AND detail LIKE '%not needed%'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 1);
 }
@@ -914,4 +914,64 @@ fn a_version_seven_company_keeps_every_line_when_numbers_may_repeat() {
     assert!(delete(&mut t.db, s).unwrap_err().contains("Other vouchers"));
     t.db.conn.execute_batch("UPDATE voucher SET number='X'").unwrap();
     balanced(&t, on);
+}
+
+#[test]
+fn passwords_are_stretched_the_standard_way_and_never_kept_as_typed() {
+    let hex = |v: [u8; 32]| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(hex(bookish::users::derive(b"password", b"salt", 1)), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
+    assert_eq!(hex(bookish::users::derive(b"password", b"salt", 2)), "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+    let mut t = setup();
+    t.db.save_user(0, "Owner", Some("test-pass-1"), true, "").unwrap();
+    let kept: Vec<u8> = t.db.conn.query_row("SELECT hash FROM app_user", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept.len(), 32);
+    assert!(!std::fs::read(&t.db.path).unwrap().windows(11).any(|w| w == b"test-pass-1"));
+    assert!(t.db.login("owner", "test-pass-1").unwrap().is_some_and(|u| u.superuser));
+    assert!(t.db.login("owner", "test-pass-2").unwrap().is_none());
+    assert!(t.db.login("nobody", "test-pass-1").unwrap().is_none());
+}
+
+#[test]
+fn a_post_dated_cheque_settles_its_bill_only_when_regularized() {
+    let mut t = setup();
+    t.db.set_options(&[("pdc".into(), true)]).unwrap();
+    let sale = put(&mut t, |t| bill(t, VType::Sales, day(2026, 4, 1), 1000, 10000)).unwrap();
+    let group = t.db.groups().unwrap().iter().find(|g| g.name == "Bank Accounts").unwrap().id;
+    let bank = t.db.save_account(&Account { name: "Main bank".into(), group_id: group, ..Default::default() }).unwrap();
+    let pending = |t: &T| bookish::voucher::pending_bills(&t.db, t.cust, VType::Sales, 0, day(2026, 12, 31)).unwrap()[0].pending;
+    let owed = pending(&t);
+    let mut d = cash(&t, VType::Receipt, day(2026, 4, 2), t.cust, 5000, vec![(sale, 5000)]);
+    d.entries[0].account_id = bank;
+    d.pdc = Some(day(2026, 5, 15));
+    let id = bookish::voucher::save(&mut t.db, &d).unwrap();
+    assert_eq!(pending(&t), owed);
+    let kept = bookish::voucher::load(&t.db, id).unwrap();
+    assert_eq!((kept.pdc, kept.cancelled, kept.entries.len(), kept.bills.clone()), (Some(day(2026, 5, 15)), false, 2, vec![(sale, 5000)]));
+    assert_eq!(bookish::voucher::save(&mut t.db, &kept).unwrap(), id);
+    assert_eq!(bookish::pdc::waiting(&t.db).unwrap().len(), 1);
+    let other = bookish::voucher::save(&mut t.db, &Draft { id: 0, number: String::new(), bills: vec![], ..kept.clone() }).unwrap();
+    bookish::voucher::cancel(&mut t.db, other, "returned").unwrap();
+    assert!(bookish::voucher::load(&t.db, other).unwrap().cancelled);
+    assert_eq!(bookish::pdc::waiting(&t.db).unwrap().len(), 1);
+    assert!(t.db.delete_account(bank).unwrap_err().contains("cannot be deleted"));
+    bookish::pdc::regularize(&mut t.db, id, false).unwrap();
+    assert_eq!(pending(&t), owed - 5000);
+    assert_eq!(bookish::voucher::load(&t.db, id).unwrap().pdc, None);
+}
+
+#[test]
+fn a_post_dated_payment_is_listed_as_issued_and_regularizes() {
+    let mut t = setup();
+    let group = t.db.groups().unwrap().iter().find(|g| g.name == "Bank Accounts").unwrap().id;
+    let bank = t.db.save_account(&Account { name: "Main bank".into(), group_id: group, ..Default::default() }).unwrap();
+    let mut d = cash(&t, VType::Payment, day(2026, 4, 2), t.supp, 5000, vec![]);
+    d.entries[0].account_id = bank;
+    d.pdc = Some(day(2026, 5, 15));
+    let id = bookish::voucher::save(&mut t.db, &d).unwrap();
+    let w = &bookish::pdc::waiting(&t.db).unwrap()[0];
+    assert_eq!((w.vtype.as_str(), w.amount, w.account.as_str()), ("payment", -5000, "Mill"));
+    bookish::pdc::regularize(&mut t.db, id, false).unwrap();
+    assert!(bookish::pdc::waiting(&t.db).unwrap().is_empty());
+    let paid: i64 = t.db.conn.query_row("SELECT sum(amount) FROM entry WHERE account_id=?", [bank], |r| r.get(0)).unwrap();
+    assert_eq!(paid, -5000);
 }

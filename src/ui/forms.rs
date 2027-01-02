@@ -3,18 +3,19 @@ use super::Cmd;
 use crate::alarms::{self, About, Alarm};
 use crate::batch::{self, Batch, Shown, Who as BatchWho};
 use crate::serial;
+use crate::tds;
 use crate::analysis::{Form, Goods, List, Who};
 use crate::import::Kind as Import;
 use crate::bank::Key as BankKey;
 use crate::backup::{Plan, DAYS};
 use crate::db::{category_key, price_list_option, state_name, Account, AltUnit, BillRef, Bom, Company, Db, Item, Level, OldCheque, Rules, Series, Simple, Sundry, TaxCategory, ON_ALT, ON_BOTH, ON_MAIN, UNIT_ALT, MANUAL};
 use crate::reports::{Master, Numbers, Report, Show};
-use crate::voucher::{self, Draft, Entry, Kind, VType, TAX_TYPES};
+use crate::voucher::{self, Draft, Entry, Kind, Transport, VType, TAX_TYPES};
 use crate::{money, print, Res};
 use chrono::{Datelike, NaiveDate};
 
-pub const FEATURES: [(&str, &str); 10] =
-    [("quotation", "Sales Quotation Required ?"), ("orders", "Order Processing Required ?"), ("challan", "Challan Required ?"), ("godown", "Maintain Multiple Material Centres ?"), ("brs", "Bank Reconciliation"), ("altunit", "Alternate Unit of Items"), ("batch", "Batch-wise Details"), ("serial", "Serial No.-wise Details"), ("pricelist_sale", "Multiple Price List for Items (Sales)"), ("pricelist_purc", "Multiple Price List for Items (Purchase)")];
+pub const FEATURES: [(&str, &str); 12] =
+    [("quotation", "Sales Quotation Required ?"), ("orders", "Order Processing Required ?"), ("challan", "Challan Required ?"), ("godown", "Maintain Multiple Material Centres ?"), ("brs", "Bank Reconciliation"), ("altunit", "Alternate Unit of Items"), ("batch", "Batch-wise Details"), ("serial", "Serial No.-wise Details"), ("tds", "Enable TDS Reporting"), ("pdc", "Post Dated Cheques (Payment/Receipt)"), ("pricelist_sale", "Multiple Price List for Items (Sales)"), ("pricelist_purc", "Multiple Price List for Items (Purchase)")];
 const CATEGORIES: [(bool, &str); 2] = [(true, "Price Category for Sale (A - Z)"), (false, "Price Category for Purchase (A - Z)")];
 
 const SALE_W: [f32; 5] = [330.0, 80.0, 70.0, 110.0, 130.0];
@@ -51,6 +52,12 @@ pub fn voucher_sheet(db: &Db, v: VType, date: NaiveDate) -> Res<Sheet> {
             grids.push(Grid::new("", (308.0, 332.0), 5, vec![("Bill Sundry", 240.0, K::Pick(Src::Sundry)), ("@", 70.0, K::Pct), ("Amount (Rs.)", 110.0, K::Money)]));
         }
         Kind::Accounting if single_entry(v) => {
+            if db.option("pdc") || crate::pdc::any(db) {
+                head.push(Fld::new("pdctype", "Type", K::Pick(fixed(&["Regular", "PDC"]))).pick(1, "Regular").at(524.0, 0.0, 74.0, 100.0));
+                let mut on = Fld::new("pdcdate", "PDC Date", K::Date).at(524.0, 24.0, 74.0, 100.0);
+                on.skip = true;
+                head.push(on);
+            }
             head.push(Fld::new("mode", if v == VType::Receipt { "Receipt Mode" } else { "Payment Mode" }, K::Pick(Src::CashBank)).at(8.0, 24.0, 100.0, 300.0));
             grids.push(Grid::new("", (8.0, 94.0), 14, vec![("Account", 370.0, K::Pick(Src::Account)), ("Amount (Rs.)", 130.0, K::Money), ("Short Narration", 280.0, K::Text)]));
         }
@@ -100,6 +107,34 @@ fn m(t: &str) -> i64 {
 }
 fn q(t: &str) -> i64 {
     money::parse_qty(t).unwrap_or(0)
+}
+
+pub fn counter_start(db: &Db, s: &mut Sheet, today: NaiveDate) -> Res<()> {
+    let Some(party) = db.counter(s.pick_id("series")) else { return Ok(()) };
+    s.set("date", 0, money::show_date(today));
+    let at = |s: &Sheet, key: &str| s.head.iter().position(|f| f.key == key).map(Pos::Head);
+    if let (Some(a), Some(p)) = (db.accounts()?.into_iter().find(|a| a.id == party), at(s, "party")) {
+        s.pos = p;
+        commit(Some(db), s, "", Some((a.id, a.name, String::new())))?;
+        for f in s.head.iter_mut().filter(|f| matches!(f.key, "party" | "narr")) {
+            f.skip = true;
+        }
+    }
+    s.pos = at(s, "stype").unwrap_or(s.pos);
+    s.dirty = false;
+    recalc(db, s)
+}
+
+pub fn counter_pick(db: &Db, s: &mut Sheet) -> Res<Option<usize>> {
+    let (What::Voucher(VType::Sales), Pos::Cell(0, r, 0)) = (&s.what, s.pos) else { return Ok(None) };
+    let row = &s.grids[0].rows[r];
+    if row.c[0].id <= 0 || !row.c[1].t.is_empty() || db.counter(s.pick_id("series")).is_none() {
+        return Ok(None);
+    }
+    s.grids[0].rows[r].c[1].t = "1".into();
+    s.pos = Pos::Cell(0, r, 1);
+    recalc(db, s)?;
+    Ok((needs_batches(db, s)?.is_none() && needs_serials(db, s)?.is_none()).then_some(r))
 }
 
 pub fn date_of(s: &Sheet) -> Res<NaiveDate> {
@@ -187,6 +222,32 @@ fn number_field(db: &Db, s: &mut Sheet, v: VType) -> Res<()> {
     Ok(())
 }
 
+pub fn transport_sheet(db: &Db, s: &Sheet) -> Res<Sheet> {
+    let t = s.transport.clone().unwrap_or_default();
+    let name = db.transporters()?.into_iter().find(|x| x.0 == t.transporter_id).map_or(String::new(), |x| x.1);
+    let date = t.grdate.map_or_else(|| s.text("date").to_string(), money::show_date);
+    let mut add = Fld::new("add", "", K::Button).val("Add New").at(440.0, 4.0, 0.0, 90.0);
+    add.skip = true;
+    let head = vec![
+        Fld::new("transporter", "Transport", K::Pick(Src::Transporter)).pick(t.transporter_id, name).at(10.0, 4.0, 110.0, 300.0),
+        add,
+        Fld::new("grno", "GR/RR No.", K::Upper).val(t.grno).at(10.0, 30.0, 110.0, 150.0),
+        Fld::new("grdate", "GR/RR Date", K::Date).val(date).at(290.0, 30.0, 110.0, 130.0),
+        Fld::new("vehicle", "Vehicle No.", K::Upper).val(t.vehicle).at(10.0, 56.0, 110.0, 150.0),
+        Fld::new("station", "Station", K::Text).val(t.station).at(10.0, 82.0, 110.0, 150.0),
+        Fld::new("pin", "PIN Code", K::Text).val(t.pin).at(290.0, 82.0, 110.0, 130.0),
+    ];
+    Ok(Sheet::new(What::Transport, "Transport Details", head, vec![]))
+}
+
+pub fn transporter_sheet(name: &str) -> Sheet {
+    let head = vec![
+        Fld::new("name", "Transporter Name", K::Text).val(name).at(10.0, 4.0, 170.0, 250.0),
+        Fld::new("gstin", "Transporter ID/GSTIN", K::Upper).at(10.0, 30.0, 170.0, 250.0),
+    ];
+    Sheet::new(What::Transporter, "Transporter Details - Add", head, vec![])
+}
+
 pub fn cancel_sheet() -> Sheet {
     Sheet::new(What::CancelNote, "Cancellation Narration", vec![Fld::new("why", "Narration", K::Text).at(14.0, 14.0, 80.0, 330.0)], vec![])
 }
@@ -252,6 +313,41 @@ pub fn not_allowed(db: &Db, s: &Sheet) -> Res<()> {
     }
 }
 
+pub fn counter_sheet(db: &Db) -> Res<Sheet> {
+    let head = vec![
+        Fld::new("series", "Voucher Series", K::Pick(Src::Series(VType::Sales))).pick(0, "Main").at(10.0, 28.0, 300.0, 260.0),
+        Fld::new("transport", "Input Transport Details", K::YesNo).val("Y").at(10.0, 53.0, 300.0, 40.0),
+        Fld::new("pos", "Enable Advanced POS Data Entry", K::YesNo).val("N").at(10.0, 78.0, 300.0, 40.0),
+        Fld::new("posparty", "POS Default Party", K::Show).at(10.0, 103.0, 300.0, 260.0),
+    ];
+    let mut s = Sheet::new(What::Counter, "Voucher Configuration (Sales)", head, vec![]);
+    counter_load(db, &mut s)?;
+    Ok(s)
+}
+
+fn counter_load(db: &Db, s: &mut Sheet) -> Res<()> {
+    let saved = db.counter(s.pick_id("series"));
+    let party = db.accounts()?.into_iter().find(|a| Some(a.id) == saved);
+    s.set("pos", 0, if saved.is_some() { "Y" } else { "N" });
+    s.set("transport", 0, if db.asks_transport(s.pick_id("series")) { "Y" } else { "N" });
+    match party {
+        Some(a) => s.set("posparty", a.id, a.name),
+        None => s.set("posparty", 0, ""),
+    }
+    counter_toggle(s);
+    Ok(())
+}
+
+pub fn counter_toggle(s: &mut Sheet) {
+    if s.what != What::Counter {
+        return;
+    }
+    let on = s.text("pos") == "Y";
+    if let Some(f) = s.head.iter_mut().find(|f| f.key == "posparty") {
+        f.k = if on { K::Pick(Src::Party) } else { K::Show };
+    }
+}
+
 pub fn alarms_sheet(db: &Db) -> Sheet {
     let mut head: Vec<Fld> = vec![];
     let mut y = 28.0;
@@ -275,11 +371,26 @@ pub fn alarms_sheet(db: &Db) -> Sheet {
     s
 }
 
+pub fn pdc_toggle(s: &mut Sheet) {
+    let Some(at) = s.head.iter().position(|f| f.key == "pdcdate") else { return };
+    let on = s.pick_id("pdctype") == 2;
+    s.head[at].skip = !on;
+    if !on {
+        s.head[at].t.clear();
+    } else if s.head[at].t.is_empty() {
+        s.head[at].t = s.text("date").to_string();
+    }
+}
+
 pub fn to_draft(db: &Db, s: &Sheet) -> Res<Draft> {
     let What::Voucher(v) = s.what else { return Err("Not a voucher".into()) };
     let mut d = Draft::new(v, date_of(s)?);
     d.id = s.id;
     d.series_id = s.pick_id("series");
+    d.transport = s.transport.clone().filter(|_| v == VType::Sales);
+    if s.f("pdctype").is_some() && s.pick_id("pdctype") == 2 {
+        d.pdc = Some(money::parse_date(s.text("pdcdate"))?);
+    }
     d.number = s.text("no").into();
     d.narration = s.text("narr").into();
     d.source_id = s.source;
@@ -315,6 +426,11 @@ pub fn to_draft(db: &Db, s: &Sheet) -> Res<Draft> {
                 if !d.entries.is_empty() {
                     d.entries.insert(0, Entry { account_id: s.pick_id("mode"), amount: -sum, note: String::new() });
                 }
+            }
+            d.tds = s.tds.iter().filter(|r| d.entries.iter().any(|e| e.account_id == r.duty_id && e.amount < 0)).cloned().collect();
+            if s.deposit.is_some() {
+                let duties = tds::duty_accounts(db)?;
+                d.deposit = s.deposit.clone().filter(|_| d.entries.iter().any(|e| e.amount > 0 && duties.iter().any(|x| x.0 == e.account_id)));
             }
             d.bills = s.adj.values().flatten().copied().collect();
             d.new_refs = s.refs.values().flatten().cloned().collect();
@@ -355,6 +471,7 @@ pub fn from_draft(db: &Db, d: &Draft) -> Res<Sheet> {
     (s.id, s.cancelled) = (d.id, d.cancelled);
     if d.id > 0 {
         s.title = format!("Modify {} Voucher", d.vtype.title());
+        s.transport = d.transport.clone();
     }
     s.set("no", 0, d.number.clone());
     if d.series_id > 0 {
@@ -369,6 +486,11 @@ pub fn from_draft(db: &Db, d: &Draft) -> Res<Sheet> {
         }
     }
     s.set("narr", 0, d.narration.clone());
+    if let Some(on) = d.pdc {
+        s.set("pdctype", 2, "PDC");
+        s.set("pdcdate", 0, money::show_date(on));
+        pdc_toggle(&mut s);
+    }
     (s.source, s.due, s.ref_no, s.ref_date) = (d.source_id, d.due_date, d.ref_no.clone(), d.ref_date);
     s.before_tax = d.before_tax.clone();
     let accounts = db.accounts()?;
@@ -406,6 +528,10 @@ pub fn from_draft(db: &Db, d: &Draft) -> Res<Sheet> {
                 l.c[if dr { 3 } else { 2 }].off = true;
                 l
             }).collect();
+        }
+        if d.id > 0 {
+            (s.tds, s.deposit) = (d.tds.clone(), d.deposit.clone());
+            s.tds_asked = d.entries.iter().filter(|e| e.amount < 0).map(|e| (e.account_id, -e.amount)).collect();
         }
         for (bill, amt) in &d.bills {
             let b = voucher::bill_info(db, *bill)?;
@@ -720,7 +846,7 @@ pub fn commit(db: Option<&Db>, s: &mut Sheet, raw: &str, pick: Option<Opt>) -> R
         K::Pct => (0, money::pct(money::parse_pct(t)?)),
         K::Int if t.is_empty() => (0, String::new()),
         K::Int => (0, t.parse::<u32>().map_err(|_| "Enter a whole number")?.to_string()),
-        K::Date if t.is_empty() && !matches!(s.what, What::Due | What::Bills(_) | What::Openings(_) | What::Cheques(_)) && !matches!(s.what, What::Company { .. }) => return Err("Enter a date".into()),
+        K::Date if t.is_empty() && !matches!(s.what, What::Due | What::Bills(_) | What::Openings(_) | What::Cheques(_) | What::Deposit) && !matches!(s.what, What::Company { .. }) => return Err("Enter a date".into()),
         K::Date if t.is_empty() => (0, String::new()),
         K::Date => {
             let books = db.filter(|_| matches!(s.what, What::Openings(_) | What::Cheques(_))).map(|db| db.company()).transpose()?.map(|c| c.books_from - chrono::Duration::days(1));
@@ -732,6 +858,7 @@ pub fn commit(db: Option<&Db>, s: &mut Sheet, raw: &str, pick: Option<Opt>) -> R
             (0, money::show_date(d))
         }
         K::Upper => (0, t.to_uppercase()),
+        K::Password => (0, raw.to_string()),
         K::Text => {
             let mut c = t.chars();
             (0, c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str()))
@@ -747,8 +874,14 @@ pub fn commit(db: Option<&Db>, s: &mut Sheet, raw: &str, pick: Option<Opt>) -> R
     s.put(id, out.clone());
     s.dirty = true;
     s.owed |= !same && asks_bills(s);
+    pdc_toggle(s);
     match s.what.clone() {
+        What::Options | What::TdsParty | What::TdsExpense | What::TdsCalc | What::Deposit => tds_changed(db, s)?,
         What::Voucher(v) => voucher_commit(db.ok_or("Open a company first")?, s, v, was, same)?,
+        What::Counter => match s.pos {
+            Pos::Head(0) if !same => counter_load(db.ok_or("Open a company first")?, s)?,
+            _ => counter_toggle(s),
+        },
         What::Master(k) => master_commit(db.ok_or("Open a company first")?, s, k, &out)?,
         What::Import(_) => {
             s.dirty = false;
@@ -1527,6 +1660,10 @@ pub fn overlay_result(s: &Sheet) -> Res<Cmd> {
             }
             Cmd::Generate(s.text("start").trim().to_string(), count)
         }
+        What::TdsCalc => super::tds::calc_result(s)?,
+        What::TdsRefs => super::tds::refs_result(s)?,
+        What::Deposit => super::tds::deposit_result(s)?,
+        What::TdsParty | What::TdsExpense => super::tds::account_result(s)?,
         What::Price => Cmd::Price(money::parse_money(s.text("price"))?, money::parse_pct(s.text("disc"))?),
         What::Due => {
             let v: Vec<(i64, i64)> = s.grids.iter().flat_map(|g| &g.rows).filter(|r| r.c[0].id > 0 && m(&r.c[1].t) > 0).map(|r| (r.c[0].id, m(&r.c[1].t))).collect();
@@ -1568,6 +1705,10 @@ pub fn overlay_result(s: &Sheet) -> Res<Cmd> {
         What::Levels(sale) => Cmd::Levels(*sale, level_list(s, *sale)?),
         What::Critical => Cmd::Critical(s.text("minlevel").into(), s.text("reorder").into()),
         What::CancelNote => Cmd::Cancel(s.text("why").into()),
+        What::Transport => {
+            let t = Transport { transporter_id: s.pick_id("transporter"), grno: s.text("grno").into(), grdate: date("grdate")?, vehicle: s.text("vehicle").into(), station: s.text("station").into(), pin: s.text("pin").into() };
+            Cmd::Transport(Some(t).filter(|t| !t.is_blank()))
+        }
         What::BatchSetup => Cmd::FeatureSettings(s.head.iter().map(|f| (f.key, f.t.clone())).collect()),
         What::Numbering => Cmd::Numbering,
         What::Find => Cmd::Find(s.text("find").into()),
@@ -1628,6 +1769,7 @@ pub fn master_title(k: Master) -> &'static str {
         Master::Bom => "Bill of Material",
         Master::Series => "Voucher Series",
         Master::TaxCategory => "Tax Category",
+        Master::TdsCategory => "TDS Category",
         Master::Simple(s) => s.title(),
     }
 }
@@ -1741,6 +1883,15 @@ pub fn master_sheet(db: &Db, k: Master, id: i64) -> Res<Sheet> {
         Master::TaxCategory => {
             head.push(Fld::new("kind", "Type", K::Pick(fixed(&KINDS.map(|k| k.1)))).pick(1, "Taxable"));
             head.push(Fld::new("rate", "GST Rate %", K::Pct));
+        }
+        Master::TdsCategory => {
+            head[0].label = "TDS Category Name".into();
+            head.push(Fld::new("section", "Section", K::Text));
+            head.push(Fld::new("code", "Section Code", K::Upper));
+            head.push(Fld::new("wef", "Date (w.e.f)", K::Date).val(money::show_date(db.company()?.books_from)));
+            let mut g = Grid::new("", (10.0, 124.0), 12, vec![("Payee Category", 210.0, K::Show), ("Threshold Limit", 130.0, K::Money), ("TDS (With PAN) %", 140.0, K::Pct), ("TDS (Without PAN) %", 160.0, K::Pct), ("Surcharge %", 100.0, K::Pct)]);
+            g.rows = tds::PAYEES.iter().map(|p| Line { c: [*p, "", "", "", ""].map(|t| Cell { t: t.into(), ..Default::default() }).to_vec(), ..Default::default() }).collect();
+            grids.push(g);
         }
         Master::Simple(_) => {}
     }
@@ -1867,6 +2018,23 @@ fn fill_master(db: &Db, s: &mut Sheet, k: Master, id: i64) -> Res<()> {
             s.set("rate", 0, if c.rate > 0 { money::pct(c.rate) } else { String::new() });
         }
         Master::Simple(t) => s.set("name", 0, named(db.simple(t)?, id)),
+        Master::TdsCategory => {
+            let c = tds::categories(db)?.into_iter().find(|c| c.id == id).ok_or_else(gone)?;
+            s.set("name", 0, c.name);
+            s.set("section", 0, c.section);
+            s.set("code", 0, c.code);
+            if !c.wef.is_empty() {
+                s.set("wef", 0, money::show_date(money::from_iso(&c.wef)));
+            }
+            for r in &c.rates {
+                if let Some(l) = s.grids[0].rows.get_mut(r.payee as usize) {
+                    l.c[1].t = money::money_blank(r.threshold);
+                    for (n, v) in [(2, r.with_pan), (3, r.without_pan), (4, r.surcharge)] {
+                        l.c[n].t = money::pct(v);
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -2116,6 +2284,9 @@ pub fn save_master(db: &mut Db, s: &Sheet, k: Master) -> Res<(i64, String)> {
             for f in s.head.iter().filter(|f| !f.off && CATEGORIES.iter().any(|c| category_key(c.0) == f.key)) {
                 a.extra.insert(f.key.into(), f.t.clone());
             }
+            for (key, value) in &s.tds_info {
+                a.extra.insert((*key).into(), value.clone());
+            }
             db.save_account_all(&a, &s.openings, &s.cheques)?
         }
         Master::AccountGroup if s.id > 0 => {
@@ -2169,6 +2340,18 @@ pub fn save_master(db: &mut Db, s: &Sheet, k: Master) -> Res<(i64, String)> {
             db.save_tax_category(&TaxCategory { id: s.id, name: name.clone(), kind: kind.into(), rate })?
         }
         Master::Simple(t) => db.save_simple(t, s.id, &name)?,
+        Master::TdsCategory => {
+            let pct = |t: &str| if t.is_empty() { Ok(0) } else { money::parse_pct(t) };
+            let mut rates = vec![];
+            for (payee, r) in s.grids[0].rows.iter().take(tds::PAYEES.len()).enumerate() {
+                if r.c[1..].iter().any(|c| !c.t.is_empty()) {
+                    rates.push(tds::Rate { payee: payee as i64, threshold: m(&r.c[1].t), with_pan: pct(&r.c[2].t)?, without_pan: pct(&r.c[3].t)?, surcharge: pct(&r.c[4].t)? });
+                }
+            }
+            let account_id = tds::categories(db)?.iter().find(|c| c.id == s.id).map_or(0, |c| c.account_id);
+            let wef = money::iso(money::parse_date(s.text("wef"))?);
+            tds::save_category(db, &tds::Category { id: s.id, name: name.clone(), section: s.text("section").into(), code: s.text("code").into(), wef, account_id, rates })?
+        }
     };
     Ok((id, name))
 }
@@ -2184,6 +2367,7 @@ pub fn delete_master(db: &mut Db, k: Master, id: i64) -> Res<()> {
         Master::Series => db.delete_other("voucher_series", id),
         Master::TaxCategory => db.delete_other("tax_category", id),
         Master::Simple(s) => db.delete_simple(s, id),
+        Master::TdsCategory => tds::delete_category(db, id),
     }
 }
 
@@ -2273,9 +2457,35 @@ pub fn backup_plan(s: &Sheet) -> Plan {
     Plan { days: DAYS.map(|d| s.text(d).to_string()), prompt: s.yes("prompt"), enforce: s.yes("enforce"), ..Plan::default() }
 }
 
+pub const TDS_DEFAULTS: &str = "Create Default TDS Categories";
+
+pub fn tds_button(s: &Sheet) -> bool {
+    s.what == What::Options && matches!(s.pos, Pos::Head(i) if s.head[i].key == "tds_defaults")
+}
+
+pub fn tds_changed(db: Option<&Db>, s: &mut Sheet) -> Res<()> {
+    match s.what {
+        What::Options => {
+            let off = !s.yes("tds");
+            s.head.iter_mut().filter(|f| f.key == "tds_defaults").for_each(|f| f.off = off);
+        }
+        What::TdsParty | What::TdsExpense => super::tds::account_toggle(s),
+        What::TdsCalc => super::tds::calc_refresh(db.ok_or("Open a company first")?, s)?,
+        What::Deposit => super::tds::deposit_changed(db.ok_or("Open a company first")?, s)?,
+        _ => {}
+    }
+    Ok(())
+}
+
 pub fn options_sheet(db: &Db) -> Sheet {
     let mut head: Vec<Fld> = FEATURES.iter().map(|(k, l)| Fld::new(k, l, K::YesNo).val(if db.option(k) { "Y" } else { "N" })).collect();
     columns(&mut head, 20, 280.0, 40.0);
+    if let Some((x, y)) = head.iter().find(|f| f.key == "tds").map(|f| (f.at.0, f.at.1)) {
+        let mut b = Fld::new("tds_defaults", "", K::Button).val(TDS_DEFAULTS).at(x + 340.0, y, 0.0, 300.0);
+        b.off = !db.option("tds");
+        let at = head.iter().position(|f| f.key == "tds").map_or(head.len(), |i| i + 1);
+        head.insert(at, b);
+    }
     let mut s = Sheet::new(What::Options, "Features / Options", head, vec![]);
     s.settings = batch::SETTINGS.iter().map(|x| (x.0, batch::setting(db, x.0))).chain(serial::SETTINGS.iter().map(|x| (x.0, serial::setting(db, x.0)))).collect();
     s
@@ -2445,6 +2655,25 @@ pub fn analysis_fields(db: &Db, form: Form, from: NaiveDate, to: NaiveDate) -> R
         }
     }
     Ok(head)
+}
+
+pub fn fifo_fields(upto: NaiveDate, one: bool) -> Vec<Fld> {
+    let on = Fld::new("to", "Party Status as on", K::Date).val(money::show_date(upto));
+    let mut head = if one {
+        vec![Fld::new("account", "Select Party", K::Pick(Src::Party)), on]
+    } else {
+        vec![on, Fld::new("show", "Account to be shown by", K::Pick(fixed(&SHOWN_AS))).pick(1, SHOWN_AS[0])]
+    };
+    for (n, f) in head.iter_mut().enumerate() {
+        f.at = (14.0, 8.0 + n as f32 * 26.0, 250.0, 300.0);
+    }
+    head
+}
+
+pub fn fifo_group_fields(upto: NaiveDate) -> Vec<Fld> {
+    let mut on = Fld::new("to", "Party Group Status as on", K::Date).val(money::show_date(upto));
+    on.at = (14.0, 8.0, 250.0, 300.0);
+    vec![on]
 }
 
 pub fn ageing_fields(db: &Db, r: Report, from: NaiveDate, to: NaiveDate) -> Res<Vec<Fld>> {

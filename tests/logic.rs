@@ -2352,3 +2352,183 @@ fn partly_numbered_lines_survive_a_resave_with_the_options_off() {
     save(&mut t.db, &again).unwrap();
     assert_eq!(load(&t.db, id).unwrap().batches[0].len(), 1);
 }
+
+use bookish::tds;
+
+fn tds_setup() -> (T, i64, i64) {
+    let mut t = setup();
+    tds::create_defaults(&mut t.db).unwrap();
+    let party = t.account("Acme", "Sundry Creditors", "09", "");
+    tds_extra(&mut t, party, &[("tds_booking", "Y"), ("tds_payee", "2")]);
+    let expense = t.account("Legal Fees", "Expenses (Indirect/Admn.)", "", "");
+    let cat = tds_cat(&t, "Fees For Professional Services").id.to_string();
+    tds_extra(&mut t, expense, &[("tds_cat", &cat)]);
+    (t, party, expense)
+}
+fn tds_extra(t: &mut T, id: i64, set: &[(&str, &str)]) {
+    let mut a = t.db.accounts().unwrap().into_iter().find(|a| a.id == id).unwrap();
+    for (k, v) in set {
+        a.extra.insert((*k).into(), (*v).into());
+    }
+    t.db.save_account(&a).unwrap();
+}
+fn tds_cat(t: &T, name: &str) -> tds::Category { tds::categories(&t.db).unwrap().into_iter().find(|c| c.name == name).unwrap() }
+fn offer(t: &T, party: i64, rupees: i64, d: u32, previous: bool) -> tds::Offer {
+    tds::offer(&t.db, party, tds_cat(t, "Fees For Professional Services").id, rupees * 100, day(2026, 4, d), 0, previous).unwrap().unwrap()
+}
+fn journal(d: u32, party: i64, expense: i64, rupees: i64) -> Draft {
+    acct_on(VType::Journal, d, &[(expense, rupees), (party, -rupees)])
+}
+fn acct_on(v: VType, d: u32, rows: &[(i64, i64)]) -> Draft {
+    Draft { entries: rows.iter().map(|(a, r)| Entry { account_id: *a, amount: r * 100, note: String::new() }).collect(), ..Draft::new(v, day(2026, 4, d)) }
+}
+fn deducted(t: &T, party: i64, expense: i64, rupees: i64, d: u32, previous: bool, no: &str) -> Draft {
+    let o = offer(t, party, rupees, d, previous);
+    let duty = o.refs[0].duty_id;
+    let mut j = journal(d, party, expense, rupees);
+    j.entries[1].amount += o.tax;
+    j.entries.push(Entry { account_id: duty, amount: -o.tax, note: String::new() });
+    j.tds = o.refs.iter().enumerate().map(|(n, r)| tds::Ref { ref_no: format!("{no}{n}"), ..r.clone() }).collect();
+    j
+}
+fn deposit_of(t: &mut T, duty: i64, ids: Vec<i64>, rupees: i64, d: u32) -> Draft {
+    let bank = t.account("City Bank", "Bank Accounts", "", "");
+    let mut p = acct_on(VType::Payment, d, &[(bank, -rupees), (duty, rupees)]);
+    p.deposit = Some(tds::Deposit { category_id: tds_cat(t, "Fees For Professional Services").id, quarter: 1, on: day(2026, 4, d), bank_id: bank, challan: "C1".into(), refs: ids, ..Default::default() });
+    p
+}
+fn tds_report(t: &T, pending: bool, status: u32) -> Vec<Vec<String>> {
+    let shown = tds::Shown { pending, status: Some(day(2026, 4, status)), ..Default::default() };
+    reports::run(&t.db, Report::TdsDeductions, &Filter { from: day(2026, 4, 1), to: day(2026, 4, 30), account: 0, item: 0, stock: true, bank: Default::default(), show: Default::default(), prices: Default::default(), numbers: Default::default(), profit: Default::default(), analysis: analysis::Options { tds: shown, ..Default::default() } }).unwrap().rows.into_iter().map(|r| r.cells).collect()
+}
+
+#[test]
+fn default_tds_categories_are_made_once_with_their_duty_accounts() {
+    let mut t = setup();
+    assert_eq!(tds::create_defaults(&mut t.db).unwrap(), 14);
+    let accounts = t.db.accounts().unwrap().len();
+    assert_eq!(tds::create_defaults(&mut t.db).unwrap(), 0);
+    assert_eq!((tds::categories(&t.db).unwrap().len(), t.db.accounts().unwrap().len()), (14, accounts));
+    let c = tds_cat(&t, "Contracts to Transporter");
+    assert_eq!((c.code.as_str(), c.section.as_str(), c.wef.as_str()), ("1023", "393(1) Table S1.No. 7", "2026-04-01"));
+    let pct = |p: i64| c.rates.iter().find(|r| r.payee == p).map(|r| (r.threshold, r.with_pan, r.without_pan)).unwrap();
+    assert_eq!((pct(2), pct(0), pct(9), c.rates.len()), ((3_000_000, 100, 2000), (3_000_000, 200, 2000), (3_000_000, 100, 2000), 12));
+    assert_eq!(tds_cat(&t, "Gross Pymt./Purc.").rates[0].with_pan, 10);
+    assert_eq!(tds_cat(&t, "Payment by Firm to Partners").rates.iter().map(|r| r.payee).collect::<Vec<_>>(), [2]);
+    let names: Vec<String> = t.db.accounts().unwrap().into_iter().map(|a| a.name).collect();
+    for n in ["TDS (Commission or Brokerage)", "TDS (Contracts to Individuals/HUF)", "TDS (Contracts to Others)", "TDS (Contracts to Transporter)", "TDS (Professionals Services)", "TDS (Interest from a Banking Co)", "TDS (Interest from a NonBanking Co)", "TDS (Rent of Land)"] {
+        assert!(names.iter().any(|x| x == n), "{n}: {names:?}");
+    }
+}
+
+#[test]
+fn tds_rate_follows_pan_return_filing_and_the_threshold() {
+    let (mut t, party, expense) = tds_setup();
+    let o = offer(&t, party, 60_000, 2, false);
+    assert_eq!((o.threshold, o.incurred, o.crossed, o.rate, o.tax, o.pan.as_str()), (5_000_000, 6_000_000, true, 2000, 1_200_000, ""));
+    assert!(!offer(&t, party, 30_000, 2, false).crossed);
+    assert!(!offer(&t, party, 50_000, 2, false).crossed);
+    tds_extra(&mut t, party, &[("IT PAN", "ABCDE1234F")]);
+    assert_eq!((offer(&t, party, 60_000, 2, false).rate, offer(&t, party, 60_000, 2, false).tax), (1000, 600_000));
+    tds_extra(&mut t, party, &[("tds_noreturn", "Y")]);
+    assert_eq!(offer(&t, party, 60_000, 2, false).rate, 2000);
+    let c = tds_cat(&t, "Commission or Brokerage").id;
+    assert_eq!(tds::offer(&t.db, party, c, 100_000, day(2026, 4, 2), 0, false).unwrap().unwrap().rate, 500);
+    tds_extra(&mut t, party, &[("tds_booking", "N")]);
+    assert!(tds::offer(&t.db, party, c, 100_000, day(2026, 4, 2), 0, false).unwrap().is_none());
+    assert_eq!(t.balance(expense), 0);
+}
+
+#[test]
+fn earlier_bills_without_tds_are_counted_and_can_be_included() {
+    let (mut t, party, expense) = tds_setup();
+    let first = t.save(&journal(2, party, expense, 30_000));
+    let o = offer(&t, party, 30_000, 5, false);
+    assert_eq!((o.incurred, o.crossed, o.tax, o.refs.len()), (6_000_000, true, 600_000, 1));
+    let both = offer(&t, party, 30_000, 5, true);
+    assert_eq!((both.tax, both.refs.len(), both.refs[1].source_id), (1_200_000, 2, first));
+    let j = deducted(&t, party, expense, 30_000, 5, true, "R");
+    let id = t.save(&j);
+    assert_eq!(t.balance(party), -4_800_000);
+    assert_eq!(offer(&t, party, 1_000, 6, true).refs.len(), 1);
+    assert!(delete(&mut t.db, first).unwrap_err().contains("later voucher"));
+    let source = load(&t.db, first).unwrap();
+    let e = save(&mut t.db, &source).unwrap_err();
+    assert!(e.contains("later voucher"), "{e}");
+    delete(&mut t.db, id).unwrap();
+    assert_eq!(offer(&t, party, 1_000, 6, true).refs.len(), 2);
+    delete(&mut t.db, first).unwrap();
+}
+
+#[test]
+fn tds_records_stay_with_their_voucher() {
+    let (mut t, party, expense) = tds_setup();
+    let j = deducted(&t, party, expense, 60_000, 2, false, "R");
+    let id = t.save(&j);
+    let back = load(&t.db, id).unwrap();
+    assert_eq!((back.tds.len(), back.tds[0].ref_no.as_str(), back.tds[0].tds), (1, "R0", 1_200_000));
+    t.save(&back);
+    assert_eq!(tds_report(&t, false, 30).len(), 2);
+    let mut changed = load(&t.db, id).unwrap();
+    changed.entries[1].amount = -6_000_000;
+    changed.entries.truncate(2);
+    changed.entries[0].amount = 6_000_000;
+    let e = save(&mut t.db, &Draft { tds: back.tds.clone(), ..changed.clone() }).unwrap_err();
+    assert!(e.contains("TDS"), "{e}");
+    let mut blank = load(&t.db, id).unwrap();
+    blank.tds[0].ref_no.clear();
+    assert_eq!(save(&mut t.db, &blank).unwrap_err(), "Ref. No. is blank.");
+    cancel(&mut t.db, id, "").unwrap();
+    assert!(tds_report(&t, false, 30).is_empty());
+}
+
+#[test]
+fn a_deposit_clears_references_and_locks_the_journal() {
+    let (mut t, party, expense) = tds_setup();
+    let j = deducted(&t, party, expense, 60_000, 2, false, "R");
+    let duty = j.tds[0].duty_id;
+    let id = t.save(&j);
+    let open = tds::pending(&t.db, duty, day(2026, 4, 30), 0).unwrap();
+    assert_eq!((open.len(), open[0].total()), (1, 1_200_000));
+    let short = deposit_of(&mut t, duty, vec![open[0].id], 11_000, 7);
+    assert!(save(&mut t.db, &short).unwrap_err().contains("more than"));
+    let bank = short.deposit.as_ref().unwrap().bank_id;
+    let mut p = acct_on(VType::Payment, 7, &[(bank, -12_000), (duty, 12_000)]);
+    p.deposit = short.deposit.clone();
+    let mut nobank = p.clone();
+    nobank.deposit.as_mut().unwrap().bank_id = 0;
+    assert_eq!(save(&mut t.db, &nobank).unwrap_err(), "Please Select Bank in which Tax is to be Deposited");
+    let paid = t.save(&p);
+    assert!(tds::pending(&t.db, duty, day(2026, 4, 30), 0).unwrap().is_empty());
+    assert_eq!(load(&t.db, paid).unwrap().deposit, p.deposit);
+    let held = load(&t.db, id).unwrap();
+    for e in [delete(&mut t.db, id).unwrap_err(), cancel(&mut t.db, id, "").unwrap_err(), save(&mut t.db, &held).unwrap_err()] {
+        assert!(e.contains("deposited"), "{e}");
+    }
+    let rows = tds_report(&t, false, 30);
+    assert_eq!(rows[0], ["Fees For Professional Services", "393(1) Table S1.No. 6.(ii).D(b)", "R0", "Acme", "60,000.00", "02-04-2026", "20", "12,000.00", "", "", "12,000.00", "02-04-2026", "12,000.00", "07-04-2026"]);
+    assert_eq!((rows[1][4].as_str(), rows[1][10].as_str()), ("60,000.00", "12,000.00"));
+    assert!(tds_report(&t, true, 30).is_empty());
+    assert_eq!(tds_report(&t, true, 5)[0][12], "");
+    let again = load(&t.db, paid).unwrap();
+    t.save(&again);
+    assert!(tds::pending(&t.db, duty, day(2026, 4, 30), 0).unwrap().is_empty());
+    delete(&mut t.db, paid).unwrap();
+    assert_eq!(tds::pending(&t.db, duty, day(2026, 4, 30), 0).unwrap().len(), 1);
+    delete(&mut t.db, id).unwrap();
+}
+
+#[test]
+fn a_file_from_before_tds_upgrades_and_behaves_as_before() {
+    let mut t = setup();
+    let (c, a) = (t.customer(), t.item("Soap", 100, 1000));
+    let id = t.save(&bill(VType::Sales, 2, c, vec![line(a, 1, 1000)]));
+    let path = t.db.path.clone();
+    t.db.conn.execute_batch("DROP TABLE tds_ref; DROP TABLE tds_deposit; DROP TABLE tds_rate; DROP TABLE tds_category; PRAGMA user_version=10;").unwrap();
+    t.db = Db::open(&path).unwrap();
+    assert!(!t.db.option("tds") && tds::categories(&t.db).unwrap().is_empty());
+    assert_eq!(t.db.conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 14);
+    let d = load(&t.db, id).unwrap();
+    assert!(d.tds.is_empty() && d.deposit.is_none());
+    t.save(&d);
+}

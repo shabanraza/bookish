@@ -76,7 +76,23 @@ CREATE TRIGGER audit_keep_u BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT,'The
 CREATE TRIGGER audit_keep_d BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT,'The audit trail cannot be changed'); END;
 ";
 
-const VERSION: i64 = 10;
+const VERSION: i64 = 14;
+
+const UPGRADE_14: &str = "
+CREATE TABLE IF NOT EXISTS pdc(voucher_id INTEGER PRIMARY KEY REFERENCES voucher(id) ON DELETE CASCADE, date TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pdc_entry(voucher_id INTEGER NOT NULL REFERENCES voucher(id) ON DELETE CASCADE, line INTEGER NOT NULL, account_id INTEGER NOT NULL REFERENCES account(id), amount INTEGER NOT NULL, note TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pdc_bill(voucher_id INTEGER NOT NULL REFERENCES voucher(id) ON DELETE CASCADE, bill_id INTEGER NOT NULL, amount INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS pdc_ref(voucher_id INTEGER NOT NULL REFERENCES voucher(id) ON DELETE CASCADE, party_id INTEGER NOT NULL REFERENCES account(id), side INTEGER NOT NULL, number TEXT NOT NULL, due TEXT NOT NULL, amount INTEGER NOT NULL);
+";
+
+const UPGRADE_13: &str = "
+CREATE TABLE IF NOT EXISTS app_user(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, salt BLOB NOT NULL, hash BLOB NOT NULL, rounds INTEGER NOT NULL, superuser INTEGER NOT NULL, rights TEXT NOT NULL);
+";
+
+const UPGRADE_12: &str = "
+CREATE TABLE IF NOT EXISTS transporter(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, gstin TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS transport(voucher_id INTEGER PRIMARY KEY REFERENCES voucher(id) ON DELETE CASCADE, transporter_id INTEGER REFERENCES transporter(id), grno TEXT NOT NULL, grdate TEXT NOT NULL, vehicle TEXT NOT NULL, station TEXT NOT NULL, pin TEXT NOT NULL);
+";
 
 const UPGRADE_10: &str = "
 CREATE TABLE IF NOT EXISTS serial(voucher_id INTEGER NOT NULL REFERENCES voucher(id) ON DELETE CASCADE, line INTEGER NOT NULL,
@@ -85,6 +101,13 @@ CREATE INDEX IF NOT EXISTS serial_i ON serial(item_id, no);
 CREATE INDEX IF NOT EXISTS serial_v ON serial(voucher_id);
 ";
 
+const UPGRADE_11: &str = "
+CREATE TABLE IF NOT EXISTS tds_category(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, section TEXT NOT NULL DEFAULT '', code TEXT NOT NULL DEFAULT '', wef TEXT NOT NULL DEFAULT '', account_id INTEGER REFERENCES account(id));
+CREATE TABLE IF NOT EXISTS tds_rate(category_id INTEGER NOT NULL REFERENCES tds_category(id) ON DELETE CASCADE, payee INTEGER NOT NULL, threshold INTEGER NOT NULL, with_pan INTEGER NOT NULL, without_pan INTEGER NOT NULL, surcharge INTEGER NOT NULL, PRIMARY KEY(category_id,payee));
+CREATE TABLE IF NOT EXISTS tds_deposit(voucher_id INTEGER PRIMARY KEY REFERENCES voucher(id) ON DELETE CASCADE, category_id INTEGER REFERENCES tds_category(id), quarter INTEGER NOT NULL, interest INTEGER NOT NULL, penalty INTEGER NOT NULL, on_date TEXT NOT NULL, challan TEXT NOT NULL, cheque TEXT NOT NULL, cheque_date TEXT NOT NULL, bank_id INTEGER NOT NULL REFERENCES account(id), bsr TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tds_ref(id INTEGER PRIMARY KEY, voucher_id INTEGER NOT NULL REFERENCES voucher(id) ON DELETE CASCADE, source_id INTEGER REFERENCES voucher(id), category_id INTEGER NOT NULL REFERENCES tds_category(id), party_id INTEGER NOT NULL REFERENCES account(id), duty_id INTEGER NOT NULL REFERENCES account(id), ref TEXT NOT NULL, amount INTEGER NOT NULL, gross INTEGER NOT NULL, on_date TEXT NOT NULL, rate INTEGER NOT NULL, tds INTEGER NOT NULL, sur_rate INTEGER NOT NULL, sur INTEGER NOT NULL, deposit_id INTEGER REFERENCES tds_deposit(voucher_id) ON DELETE SET NULL);
+CREATE INDEX IF NOT EXISTS tds_ref_voucher ON tds_ref(voucher_id);
+";
 const UPGRADE_9: &str = "
 CREATE TABLE IF NOT EXISTS batch(voucher_id INTEGER NOT NULL REFERENCES voucher(id) ON DELETE CASCADE, line INTEGER NOT NULL,
   item_id INTEGER NOT NULL REFERENCES item(id), no TEXT NOT NULL COLLATE NOCASE, typed INTEGER NOT NULL, qty INTEGER NOT NULL,
@@ -824,6 +847,10 @@ impl Db {
         tx.execute_batch(UPGRADE_8).map_err(e2s)?;
         tx.execute_batch(UPGRADE_9).map_err(e2s)?;
         tx.execute_batch(UPGRADE_10).map_err(e2s)?;
+        tx.execute_batch(UPGRADE_11).map_err(e2s)?;
+        tx.execute_batch(UPGRADE_12).map_err(e2s)?;
+        tx.execute_batch(UPGRADE_13).map_err(e2s)?;
+        tx.execute_batch(UPGRADE_14).map_err(e2s)?;
         tx.pragma_update(None, "user_version", VERSION).map_err(e2s)?;
         for (name, parent, nature, gross) in GROUPS {
             tx.execute(
@@ -921,7 +948,17 @@ impl Db {
         if from < 9 {
             tx.execute_batch(UPGRADE_9).map_err(e2s)?;
         }
-        tx.execute_batch(UPGRADE_10).map_err(e2s)?;
+        if from < 10 {
+            tx.execute_batch(UPGRADE_10).map_err(e2s)?;
+        }
+        if from < 11 {
+            tx.execute_batch(UPGRADE_11).map_err(e2s)?;
+        }
+        if from < 12 {
+            tx.execute_batch(UPGRADE_12).map_err(e2s)?;
+        }
+        tx.execute_batch(UPGRADE_13).map_err(e2s)?;
+        tx.execute_batch(UPGRADE_14).map_err(e2s)?;
         if broken(&tx)? > before {
             return Err("The company file could not be upgraded. Nothing in it was changed".into());
         }
@@ -1476,6 +1513,46 @@ impl Db {
         self.conn.query_row("SELECT value FROM meta WHERE key=?", [format!("opt_{key}")], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "Y")
     }
 
+    pub fn counter(&self, series: i64) -> Option<i64> {
+        self.conn.query_row("SELECT value FROM meta WHERE key=?", [format!("pos_{series}")], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok())
+    }
+
+    pub fn set_counter(&mut self, series: i64, party: Option<i64>) -> Res<()> {
+        let key = format!("pos_{series}");
+        match party {
+            Some(p) => self.conn.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2", params![key, p.to_string()]),
+            None => self.conn.execute("DELETE FROM meta WHERE key=?", [key]),
+        }.map_err(e2s)?;
+        Ok(())
+    }
+
+    pub fn asks_transport(&self, series: i64) -> bool {
+        !self.conn.query_row("SELECT value FROM meta WHERE key=?", [format!("transport_{series}")], |r| r.get::<_, String>(0)).is_ok_and(|v| v == "N")
+    }
+
+    pub fn set_asks_transport(&mut self, series: i64, on: bool) -> Res<()> {
+        self.conn.execute("INSERT INTO meta VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2", params![format!("transport_{series}"), if on { "Y" } else { "N" }]).map_err(e2s)?;
+        Ok(())
+    }
+
+    pub fn transporters(&self) -> Res<Vec<(i64, String, String)>> {
+        let mut s = self.conn.prepare("SELECT id,name,gstin FROM transporter ORDER BY name").map_err(e2s)?;
+        let r = s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e2s)?;
+        r.collect::<Result<_, _>>().map_err(e2s)
+    }
+
+    pub fn add_transporter(&mut self, name: &str, gstin: &str) -> Res<i64> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Enter the Transporter Name".into());
+        }
+        if self.transporters()?.iter().any(|t| t.1.eq_ignore_ascii_case(name)) {
+            return Err("A transporter with this name already exists".into());
+        }
+        self.conn.execute("INSERT INTO transporter(name,gstin) VALUES(?,?)", params![name, gstin.trim()]).map_err(e2s)?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     pub fn set_options(&mut self, opts: &[(String, bool)]) -> Res<()> {
         let tx = self.conn.transaction().map_err(e2s)?;
         for (k, v) in opts {
@@ -1634,6 +1711,7 @@ impl Db {
             "bom" => "bill of material",
             "voucher_series" => "voucher series",
             "tax_category" => "tax category",
+            "tds_category" => "TDS Category",
             _ => return Err("This cannot be deleted".into()),
         };
         if table == "tax_category" {

@@ -20,6 +20,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
 miniz_oxide = { version = "0.8", features = ["with-alloc"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.11"
+getrandom = "0.4"
 
 [profile.release]
 strip = true

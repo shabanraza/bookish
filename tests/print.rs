@@ -448,3 +448,33 @@ fn only_a_real_picture_is_accepted_as_a_logo() {
         assert!(print::picture(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn a_cancelled_bill_prints_with_a_stamp_and_no_amounts() {
+    let mut t = setup();
+    let d = draft(&t, VType::Sales, 1);
+    let id = save(&mut t.db, &d).unwrap();
+    let number = load(&t.db, id).unwrap().number;
+    assert!(!print::voucher(&t.db, id).unwrap().contains("CANCELLED"));
+    cancel(&mut t.db, id, "Wrong <party>").unwrap();
+    for html in [print::voucher(&t.db, id).unwrap(), print::invoice(&t.db, id).unwrap()] {
+        for want in ["CANCELLED", "Sharma &amp; Sons Traders", "Tax Invoice", &number, "01-06-2025", "M/s Ravi Kumar", "Reason: Wrong &lt;party&gt;"] {
+            assert!(html.contains(want), "{want}: {html}");
+        }
+        for gone in ["Soap", "Total", "upi://", "<table"] {
+            assert!(!html.contains(gone), "{gone}: {html}");
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_receipt_prints_with_a_stamp() {
+    let mut t = setup();
+    let mut d = Draft::new(VType::Receipt, day(2025, 6, 1));
+    d.entries = vec![Entry { account_id: 1, amount: 5_000, note: String::new() }, Entry { account_id: t.cust, amount: -5_000, note: String::new() }];
+    let id = save(&mut t.db, &d).unwrap();
+    cancel(&mut t.db, id, "").unwrap();
+    let html = print::voucher(&t.db, id).unwrap();
+    assert!(html.contains("CANCELLED") && html.contains("Receipt Voucher"), "{html}");
+    assert!(!html.contains("50.00") && !html.contains("Reason:"), "{html}");
+}

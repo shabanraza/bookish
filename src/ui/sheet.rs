@@ -24,6 +24,9 @@ pub enum Src {
     Bom,
     Series(VType),
     TaxCategory,
+    TdsCategory,
+    Transporter,
+    Users,
     State,
     TaxType,
     Fixed(Vec<Opt>),
@@ -49,6 +52,7 @@ pub enum K {
     Int,
     Date,
     YesNo,
+    Password,
     Alarm,
     Button,
     Pick(Src),
@@ -153,6 +157,15 @@ pub enum What {
     SlipSetup,
     BackupSetup,
     Alarms,
+    Counter,
+    Transport,
+    Transporter,
+    Auth,
+    User,
+    UserPick,
+    Pdc,
+    PdcList,
+    Login,
     Import(bool),
     Report(super::View),
     Price,
@@ -173,11 +186,23 @@ pub enum What {
     SerialNumbering,
     SerialGen,
     Numbering,
+    TdsCalc,
+    TdsRefs,
+    TdsParty,
+    TdsExpense,
+    Deposit,
 }
 
 #[derive(Clone, Debug)]
 pub struct Sheet {
     pub what: What,
+    pub tds: Vec<crate::tds::Ref>,
+    pub tds_asked: Vec<(i64, i64)>,
+    pub tds_seen: bool,
+    pub tds_info: Vec<(&'static str, String)>,
+    pub deposit: Option<crate::tds::Deposit>,
+    pub transport: Option<crate::voucher::Transport>,
+    pub transport_seen: bool,
     pub title: String,
     pub id: i64,
     pub head: Vec<Fld>,
@@ -267,7 +292,7 @@ impl Grid {
         let (name, _, kind) = &self.cols[col];
         match kind {
             K::Money | K::Qty | K::Pct => true,
-            K::Show => !matches!(*name, "Item" | "Unit" | "Present Category" | "Category"),
+            K::Show => !matches!(*name, "Item" | "Unit" | "Present Category" | "Category" | "Bank Name" | "PDC Date" | "Type" | "Vch No." | "Account"),
             _ => false,
         }
     }
@@ -290,7 +315,7 @@ impl Sheet {
         let first = head.iter().position(|f| !f.off && !f.skip && f.k != K::Show);
         Sheet {
             what, title: title.into(), id: 0, head, grids, pos: first.map_or(Pos::Cell(0, 0, 0), Pos::Head), edit: None, opts: vec![], hl: 0, dirty: false,
-            nested: false, note: String::new(), day: String::new(), next_no: String::new(), info: vec![], adj: BTreeMap::new(), refs: BTreeMap::new(), openings: vec![], cheques: vec![], levels: vec![], source: 0, before_tax: BTreeMap::new(), due: None, ref_no: String::new(), ref_date: None, due_seen: false, owed: false, fresh: false, warn: String::new(), reprice: false, alarm: None, passed: false, hsn_seen: false, answered: 0, straight: false, levels_unit: 0, cancelled: false, number_seen: None, batch: None, batch_seen: false, serial: None, serial_seen: false, settings: vec![],
+            nested: false, note: String::new(), day: String::new(), next_no: String::new(), info: vec![], adj: BTreeMap::new(), refs: BTreeMap::new(), openings: vec![], cheques: vec![], levels: vec![], source: 0, before_tax: BTreeMap::new(), due: None, ref_no: String::new(), ref_date: None, due_seen: false, owed: false, fresh: false, warn: String::new(), reprice: false, alarm: None, passed: false, hsn_seen: false, answered: 0, straight: false, levels_unit: 0, cancelled: false, number_seen: None, batch: None, batch_seen: false, serial: None, serial_seen: false, settings: vec![], tds: vec![], tds_asked: vec![], tds_seen: false, tds_info: vec![], deposit: None, transport: None, transport_seen: false,
         }
     }
     pub fn f(&self, key: &str) -> Option<&Fld> {
@@ -315,7 +340,7 @@ impl Sheet {
         self.text(key) == "Y"
     }
     pub fn overlay(&self) -> bool {
-        matches!(self.what, What::Price | What::Due | What::Bills(_) | What::Openings(_) | What::Pick(_) | What::Find | What::Clear(..) | What::Cheques(_) | What::Levels(_) | What::Critical | What::CancelNote | What::Batch | What::BatchSetup | What::Numbering | What::Serial | What::SerialSetup | What::SerialNumbering | What::SerialGen)
+        matches!(self.what, What::Price | What::Due | What::Bills(_) | What::Openings(_) | What::Pick(_) | What::Find | What::Clear(..) | What::Cheques(_) | What::Levels(_) | What::Critical | What::CancelNote | What::Batch | What::BatchSetup | What::Numbering | What::Serial | What::SerialSetup | What::SerialNumbering | What::SerialGen | What::TdsCalc | What::TdsRefs | What::TdsParty | What::TdsExpense | What::Deposit | What::Transport | What::Transporter | What::Login | What::UserPick)
     }
     pub fn kind(&self) -> K {
         match self.pos {
@@ -537,6 +562,9 @@ pub fn options(db: Option<&Db>, src: &Src) -> Res<Vec<Opt>> {
         Src::Bom => db.boms()?.into_iter().map(|b| (b.id, b.name, String::new())).collect(),
         Src::Series(v) => std::iter::once((0, "Main".to_string(), String::new())).chain(db.series(*v)?.into_iter().map(|s| (s.id, s.name, String::new()))).collect(),
         Src::TaxCategory => db.tax_categories()?.into_iter().map(|c| (c.id, c.name, crate::ui::forms::tax_kind(&c.kind).1.into())).collect(),
+        Src::TdsCategory => crate::tds::categories(db)?.into_iter().map(|c| (c.id, c.name, c.section)).collect(),
+        Src::Transporter => db.transporters()?,
+        Src::Users => db.users()?.into_iter().map(|u| (u.id, u.name, if u.superuser { "Super User" } else { "" }.into())).collect(),
         _ => vec![],
     })
 }
@@ -554,10 +582,10 @@ impl Sorted for Vec<Opt> {
 pub const ROW: f32 = 21.0;
 pub const FIELD: f32 = 23.0;
 pub const INK: Color32 = Color32::from_rgb(28, 32, 40);
-pub const LABEL: Color32 = Color32::from_rgb(92, 40, 30);
+pub const LABEL: Color32 = Color32::from_rgb(64, 70, 80);
 pub const VALUE: Color32 = Color32::from_rgb(20, 60, 120);
-pub const ACTIVE: Color32 = Color32::from_rgb(34, 40, 58);
-pub const HILITE: Color32 = Color32::from_rgb(200, 90, 20);
+pub const ACTIVE: Color32 = Color32::from_rgb(22, 52, 51);
+pub const HILITE: Color32 = Color32::from_rgb(15, 118, 110);
 pub const LINE: Color32 = Color32::from_rgb(205, 208, 214);
 pub const BORDER: Color32 = Color32::from_rgb(130, 138, 152);
 pub const LOCKED: Color32 = Color32::from_rgb(232, 234, 238);
@@ -578,7 +606,7 @@ pub fn text(ui: &mut Ui, r: Rect, s: &str, color: Color32, bold: bool, right: bo
 pub fn input_box(ui: &Ui, r: Rect, k: &K, cur: bool) {
     let b = r.shrink2(egui::vec2(0.0, 0.5));
     let (fill, line) = match k {
-        _ if cur => (Color32::WHITE, HILITE),
+        _ if cur => (Color32::from_rgb(232, 245, 243), HILITE),
         K::Show => (LOCKED, LINE),
         _ => (Color32::WHITE, BORDER),
     };
@@ -612,9 +640,9 @@ fn choices(ui: &mut Ui, r: Rect, now: &str, cur: bool) -> Option<usize> {
 
 pub fn hover(ui: &Ui, r: &egui::Response) {
     if r.is_pointer_button_down_on() {
-        ui.painter().rect_filled(r.rect, 2.0, Color32::from_rgba_unmultiplied(200, 90, 20, 90));
+        ui.painter().rect_filled(r.rect, 2.0, Color32::from_rgba_unmultiplied(15, 118, 110, 90));
     } else if r.hovered() {
-        ui.painter().rect_filled(r.rect, 2.0, Color32::from_rgba_unmultiplied(200, 90, 20, 36));
+        ui.painter().rect_filled(r.rect, 2.0, Color32::from_rgba_unmultiplied(15, 118, 110, 36));
     }
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -686,7 +714,8 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<
             continue;
         }
         if !(cur && s.edit.is_some()) {
-            let resp = text(ui, r, &f.t, INK, true, matches!(f.k, K::Money | K::Qty | K::Pct), Sense::click());
+            let stars = "\u{2022}".repeat(f.t.chars().count());
+            let resp = text(ui, r, if f.k == K::Password { &stars } else { &f.t }, INK, true, matches!(f.k, K::Money | K::Qty | K::Pct), Sense::click());
             if resp.clicked() {
                 click = Some(if f.k == K::Show { Click::Locked(f.label.clone()) } else { Click::At(Pos::Head(i)) });
             }
@@ -717,7 +746,7 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<
             let row = top + n;
             let ry = y + ROW * (n as f32 + 1.0);
             if on && matches!(s.pos, Pos::Cell(cg, r, _) if cg == g && r == row) {
-                ui.painter().rect_filled(at(x0, ry, w, ROW), 0.0, Color32::from_rgb(255, 243, 228));
+                ui.painter().rect_filled(at(x0, ry, w, ROW), 0.0, Color32::from_rgb(230, 243, 241));
             }
             ui.painter().hline(at(x0, ry, w, 0.0).x_range(), origin.y + ry, (1.0, LINE));
             text(ui, at(x0, ry, lead, ROW), &(row + 1).to_string(), INK, false, false, Sense::hover());
@@ -767,6 +796,7 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<
     }
     let (Some(r), Some(_)) = (active, s.edit.as_ref()) else { return click };
     let is_pick = matches!(s.kind(), K::Pick(_));
+    let hidden = s.kind() == K::Password;
     let none = if let K::Pick(src) = s.kind() { src.no_match() } else { "" };
     let found = if is_pick { s.matches() } else { vec![] };
     if let Some(buf) = &mut s.edit {
@@ -776,7 +806,7 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, on: bool) -> Option<
             ui.visuals_mut().override_text_color = Some(INK);
             ui.visuals_mut().extreme_bg_color = Color32::WHITE;
             ui.visuals_mut().text_cursor.stroke = egui::Stroke::new(2.0_f32, HILITE);
-            let e = egui::TextEdit::singleline(buf).id(id).frame(false).font(FontId::proportional(13.0)).margin(egui::vec2(4.0, 2.0)).desired_width(r.width());
+            let e = egui::TextEdit::singleline(buf).password(hidden).id(id).frame(false).font(FontId::proportional(13.0)).margin(egui::vec2(4.0, 2.0)).desired_width(r.width());
             let resp = ui.put(r, e);
             if !resp.has_focus() {
                 resp.request_focus();

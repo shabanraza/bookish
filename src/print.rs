@@ -164,14 +164,39 @@ pub fn pay_link(db: &Db, d: &Draft) -> Res<Option<(String, i64)>> {
 
 pub fn voucher(db: &Db, id: i64) -> Res<String> {
     let d = load(db, id)?;
-    if d.cancelled {
-        return Err("This voucher is cancelled, so it cannot be printed".into());
-    }
     match d.vtype.kind() {
-        Kind::Accounting => slip(db, &d),
         Kind::Stock => Err("Stock vouchers are not printable yet".into()),
+        _ if d.cancelled => stamped(db, &d),
+        Kind::Accounting => slip(db, &d),
         _ => invoice(db, id),
     }
+}
+
+fn stamped(db: &Db, d: &Draft) -> Res<String> {
+    let c = db.company()?;
+    let custom = chosen(db, if d.vtype == VType::Sales { "inv_title" } else { "slip_title" });
+    let title = match d.vtype {
+        VType::Sales if c.gstin.is_empty() => "Bill of Sale".into(),
+        VType::Sales | VType::Receipt if !custom.is_empty() => custom,
+        VType::Sales => "Tax Invoice".into(),
+        VType::SalesReturn | VType::CreditNote => "Credit Note".into(),
+        VType::PurchaseReturn | VType::DebitNote => "Debit Note".into(),
+        v if v.kind() == Kind::Accounting => format!("{} Voucher", v.title()),
+        v => v.title().into(),
+    };
+    let party = db.accounts()?.into_iter().find(|a| d.vtype.has_party() && a.id == d.party_id);
+    let mut b = format!(
+        "<div class=head><h1>{}</h1>{}</div><h2>{}</h2><div class=meta><span>No.: <b>{}</b></span><span>Date: {}</span></div>",
+        esc(&c.name), esc(&c.address), esc(&title), esc(&d.number), money::show_date(d.date),
+    );
+    if let Some(p) = party {
+        let _ = write!(b, "<p>Party: <b>{}</b></p>", esc(if p.print_name.is_empty() { &p.name } else { &p.print_name }));
+    }
+    b += "<p style=\"margin:40px 0;text-align:center;font-size:56px;font-weight:bold;letter-spacing:8px;color:#b00;border:6px solid #b00\">CANCELLED</p>";
+    if !d.narration.is_empty() {
+        let _ = write!(b, "<p>Reason: {}</p>", esc(&d.narration));
+    }
+    Ok(document(&format!("{title} {}", d.number), "A4", &b))
 }
 
 fn slip(db: &Db, d: &Draft) -> Res<String> {
@@ -238,6 +263,9 @@ pub fn invoice(db: &Db, id: i64) -> Res<String> {
     if !d.vtype.has_party() {
         return Err("Only bills, orders and challans can be printed this way".into());
     }
+    if d.cancelled {
+        return stamped(db, &d);
+    }
     let c = db.company()?;
     let accounts = db.accounts()?;
     let items = db.items()?;
@@ -282,6 +310,24 @@ pub fn invoice(db: &Db, id: i64) -> Res<String> {
             (src.number, src.date)
         };
         let _ = write!(b, "<br>Against bill: {} dated {}", esc(&no), money::show_date(date));
+    }
+    if let Some(t) = &d.transport {
+        if let Some((_, name, gstin)) = db.transporters()?.into_iter().find(|x| x.0 == t.transporter_id) {
+            let _ = write!(b, "<br>Transport: <b>{}</b>", esc(&name));
+            if !gstin.is_empty() {
+                let _ = write!(b, "<br>Transporter ID/GSTIN: {}", esc(&gstin));
+            }
+        }
+        if !t.grno.is_empty() {
+            let _ = write!(b, "<br>GR/RR No.: {}{}", esc(&t.grno), t.grdate.map_or(String::new(), |d| format!(" dated {}", money::show_date(d))));
+        }
+        if !t.vehicle.is_empty() {
+            let _ = write!(b, "<br>Vehicle No.: {}", esc(&t.vehicle));
+        }
+        let place = [&t.station, &t.pin].into_iter().filter(|x| !x.is_empty()).map(|x| esc(x)).collect::<Vec<_>>().join(" - ");
+        if !place.is_empty() {
+            let _ = write!(b, "<br>Station: {place}");
+        }
     }
     let _ = write!(b, "</div></div><table class=items><thead><tr><th>S.N.<th>Item{}<th class=r>Qty{}<th class=r>Price{}<th class=r>Taxable<th class=r>GST %<th class=r>Amount</tr></thead>",
         col(hsn, "<th>HSN/SAC".into()), col(unit, "<th>Unit".into()), col(disc, "<th class=r>Disc %".into()));

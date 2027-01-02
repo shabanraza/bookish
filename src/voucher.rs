@@ -1,5 +1,6 @@
 use crate::batch::{self, Batch};
 use crate::serial;
+use crate::tds;
 use crate::db::{audit, load_refs, save_refs, BillRef, Db, Item, Rules, Series, BLOCK, MANUAL, NO_ACTION};
 use crate::{e2s, money, valuation, Res};
 use chrono::NaiveDate;
@@ -165,6 +166,22 @@ pub struct Entry {
     pub note: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transport {
+    pub transporter_id: i64,
+    pub grno: String,
+    pub grdate: Option<NaiveDate>,
+    pub vehicle: String,
+    pub station: String,
+    pub pin: String,
+}
+
+impl Transport {
+    pub fn is_blank(&self) -> bool {
+        self.transporter_id <= 0 && [&self.grno, &self.vehicle, &self.station, &self.pin].iter().all(|t| t.trim().is_empty())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
     pub id: i64,
@@ -191,6 +208,10 @@ pub struct Draft {
     pub new_refs: Vec<BillRef>,
     pub before_tax: BTreeMap<i64, bool>,
     pub cancelled: bool,
+    pub tds: Vec<tds::Ref>,
+    pub deposit: Option<tds::Deposit>,
+    pub transport: Option<Transport>,
+    pub pdc: Option<NaiveDate>,
 }
 
 impl Draft {
@@ -198,7 +219,7 @@ impl Draft {
         Draft {
             id: 0, vtype, number: String::new(), date, party_id: 0, place: String::new(), stype: String::new(), godown_id: 0,
             godown2_id: 0, narration: String::new(), ref_no: String::new(), ref_date: None, due_date: None, source_id: 0, series_id: 0,
-            lines: vec![], sundries: vec![], entries: vec![], batches: vec![], serials: vec![], bills: vec![], new_refs: vec![], before_tax: BTreeMap::new(), cancelled: false,
+            lines: vec![], sundries: vec![], entries: vec![], batches: vec![], serials: vec![], bills: vec![], new_refs: vec![], before_tax: BTreeMap::new(), cancelled: false, tds: vec![], deposit: None, transport: None, pdc: None,
         }
     }
     pub fn item_wise(&self) -> bool {
@@ -935,6 +956,7 @@ pub fn save(db: &mut Db, d: &Draft) -> Res<i64> {
     }
     let d = &resolve(db, d)?;
     validate(db, d)?;
+    tds::check(db, d)?;
     let (d, worth) = &costed(db, d)?;
     let inter = d.vtype.has_party() && interstate(db, d)?;
     let mut t = totals(d, inter);
@@ -953,6 +975,7 @@ pub fn save(db: &mut Db, d: &Draft) -> Res<i64> {
     }
     let posted = posting(db, d, &t)?;
     let bills = check_bills(db, d, &posted, t.total)?;
+    crate::pdc::check(db, d)?;
     let from_challan = source_type(db, d.source_id)?.is_some_and(|x| matches!(x, VType::SalesChallan | VType::PurchaseChallan));
     let fy = money::fy_label(d.date);
     let typed = d.number.trim().to_string();
@@ -1097,14 +1120,25 @@ pub fn save(db: &mut Db, d: &Draft) -> Res<i64> {
         tx.execute("INSERT INTO sundry(voucher_id,line,sundry_id,amount,before_tax) VALUES(?,?,?,?,?)", params![id, n as i64, s.0, s.1, d.before_tax.get(&s.0) == Some(&true)]).map_err(e2s)?;
     }
     let mut ids = vec![];
-    for (n, e) in posted.iter().enumerate() {
+    let now = if d.pdc.is_some() { &[][..] } else { &posted[..] };
+    for (n, e) in now.iter().enumerate() {
         tx.execute("INSERT INTO entry(voucher_id,line,account_id,amount,note) VALUES(?,?,?,?,?)", params![id, n as i64, e.account_id, e.amount, e.note.trim()]).map_err(e2s)?;
         ids.push(tx.last_insert_rowid());
     }
-    crate::bank::store(&tx, &ids, &clearing)?;
+    if d.pdc.is_none() {
+        crate::bank::store(&tx, &ids, &clearing)?;
+    }
+    tds::store(&tx, id, d)?;
+    if let Some(t) = d.transport.as_ref().filter(|t| !t.is_blank()) {
+        tx.execute("INSERT INTO transport VALUES(?,?,?,?,?,?,?)", params![id, Some(t.transporter_id).filter(|i| *i > 0), t.grno.trim(), t.grdate.map_or(String::new(), money::iso), t.vehicle.trim(), t.station.trim(), t.pin.trim()]).map_err(e2s)?;
+    }
     let refs: Vec<BillRef> = d.new_refs.iter().map(|r| BillRef { date: d.date, ..r.clone() }).collect();
-    save_refs(&tx, Some(id), 0, &refs)?;
-    for (bill, amt) in &bills {
+    if let Some(on) = d.pdc {
+        crate::pdc::hold(&tx, id, d, on, &posted, &bills)?;
+    } else {
+        save_refs(&tx, Some(id), 0, &refs)?;
+    }
+    for (bill, amt) in bills.iter().filter(|_| d.pdc.is_none()) {
         let (sql, bill) = if *bill > REF { ("INSERT INTO ref_adj VALUES(?,?,?)", bill - REF) } else { ("INSERT INTO bill_adj VALUES(?,?,?)", *bill) };
         tx.execute(sql, params![id, bill, amt]).map_err(|_| "A bill is listed twice".to_string())?;
     }
@@ -1152,7 +1186,7 @@ pub fn load(db: &Db, id: i64) -> Res<Draft> {
                 d.due_date = opt_date(r.get(11)?);
                 d.source_id = r.get(12)?;
                 d.series_id = r.get(13)?;
-                d.cancelled = r.get(14)?;
+                d.cancelled = r.get::<_, i64>(14)? == 1;
                 Ok((r.get::<_, String>(0)?, d))
             },
         )
@@ -1208,13 +1242,24 @@ pub fn load(db: &Db, id: i64) -> Res<Draft> {
     if d.vtype.kind() == Kind::Accounting {
         d.entries = entries;
     }
+    (d.tds, d.deposit) = tds::load(db, id)?;
+    if db.conn.query_row("SELECT cancelled=?2 FROM voucher WHERE id=?1", [id, crate::pdc::WAITING], |r| r.get(0)).map_err(e2s)? {
+        crate::pdc::read(db, &mut d)?;
+    }
+    let mut s = db.conn.prepare("SELECT coalesce(transporter_id,0),grno,grdate,vehicle,station,pin FROM transport WHERE voucher_id=?").map_err(e2s)?;
+    d.transport = s
+        .query_map([id], |r| Ok(Transport { transporter_id: r.get(0)?, grno: r.get(1)?, grdate: opt_date(r.get(2)?), vehicle: r.get(3)?, station: r.get(4)?, pin: r.get(5)? }))
+        .map_err(e2s)?
+        .next()
+        .transpose()
+        .map_err(e2s)?;
     Ok(d)
 }
 
 pub const CANCELLED: &str = "This voucher is cancelled. Press Alt + X to activate it first";
 
 fn clear_lines(tx: &Connection, id: i64) -> Res<()> {
-    for q in ["voucher_item", "sundry", "entry", "stock", "bill_adj", "ref_adj", "batch", "serial"] {
+    for q in ["voucher_item", "sundry", "entry", "stock", "bill_adj", "ref_adj", "batch", "serial", "tds_ref", "tds_deposit", "transport", "pdc", "pdc_entry", "pdc_bill", "pdc_ref"] {
         tx.execute(&format!("DELETE FROM {q} WHERE voucher_id=?"), [id]).map_err(e2s)?;
     }
     Ok(())
@@ -1236,6 +1281,7 @@ pub fn free(db: &Db, id: i64) -> Res<Draft> {
 pub fn cancel(db: &mut Db, id: i64, why: &str) -> Res<()> {
     let d = free(db, id)?;
     serial::check_removal(db, id)?;
+    tds::unlocked(db, id)?;
     let reason = if why.trim().is_empty() { String::new() } else { format!(" | {}", why.trim()) };
     let s = summary(&db.conn, id)? + &reason + &unclear_note(&crate::bank::cleared(&db.conn, id)?);
     let tx = db.conn.transaction().map_err(e2s)?;
@@ -1250,6 +1296,7 @@ pub fn cancel(db: &mut Db, id: i64, why: &str) -> Res<()> {
 pub fn delete(db: &mut Db, id: i64) -> Res<()> {
     let d = free(db, id)?;
     serial::check_removal(db, id)?;
+    tds::unlocked(db, id)?;
     let s = summary(&db.conn, id)? + &unclear_note(&crate::bank::cleared(&db.conn, id)?);
     let tx = db.conn.transaction().map_err(e2s)?;
     tx.execute("DELETE FROM voucher WHERE id=?", [id]).map_err(e2s)?;
@@ -1266,7 +1313,7 @@ pub fn convert(db: &Db, id: i64, to: VType, date: NaiveDate) -> Res<Draft> {
     let mut left = remaining(db, id, 0)?;
     let inter = interstate(db, &src)?;
     let whole = totals(&src, inter).items;
-    let mut d = Draft { id: 0, vtype: to, number: String::new(), date: date.max(src.date), source_id: id, series_id: 0, due_date: None, ref_no: String::new(), ref_date: None, bills: vec![], new_refs: vec![], cancelled: false, ..src };
+    let mut d = Draft { id: 0, vtype: to, number: String::new(), date: date.max(src.date), source_id: id, series_id: 0, due_date: None, ref_no: String::new(), ref_date: None, bills: vec![], new_refs: vec![], cancelled: false, tds: vec![], deposit: None, transport: None, pdc: None, ..src };
     let items = db.items()?;
     let used: std::collections::HashSet<i64> = left.iter().filter(|x| *x.1 < d.lines.iter().filter(|l| l.item_id == *x.0).map(Line::main).sum()).map(|x| *x.0).collect();
     d.batches.resize(d.lines.len(), vec![]);

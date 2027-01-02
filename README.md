@@ -16,6 +16,14 @@ Bookish is an early version. It is not a complete ERP: read [Not there yet](#not
 - Items and stock with units, groups, material centres, batches and expiry, serial numbers, price lists and bills of material.
 - Orders, challans and quotations.
 - Ledgers, trial balance, balance sheet, outstanding and stock reports, GST summaries and GSTR-3B figures.
+- TDS on expenses (non-salary): categories and rates, deduction from journals, deposit with challan details and a deduction report. Switch it on in Features / Options.
+- Counter billing for sales: switch it on in Administration, Configuration, Voucher Configuration. A new bill then starts with the party filled in, and each item goes in at quantity 1 with the cursor on the next line.
+- A cancelled bill or voucher can still be printed (Alt+P): it carries a large CANCELLED stamp, the number, date, party and reason, with no items or amounts.
+- Bills Receivable and Payable (FIFO): payments are counted against the oldest bills first.
+- Ageing of receivables and payables (FIFO), in 30 day columns, party wise or group wise.
+- Post-dated cheques: mark a payment or receipt as PDC; it stays out of the accounts until you regularize it. Switch it on under Features / Options.
+- Users and passwords: a super user, other users with their own rights, and a login when the company is opened. This controls what is done inside the app; the company file itself is not encrypted.
+- Transport details on a sales bill: after you answer Yes to saving, enter the transporter, GR/RR number and date, vehicle number, station and PIN code; they print on the bill. Press F2 to leave them blank, or switch the window off in Administration, Configuration, Voucher Configuration.
 - Bank reconciliation, Excel import of accounts, items and opening bills, printed bills with QR code and logo, and backups.
 - Keyboard-first: menus and shortcut keys for fast entry, with mouse support.
 
@@ -52,7 +60,7 @@ First start: press **N**, enter the company name, state and GSTIN, then **F2**. 
 Menu entries that are not built yet say so when you open them. Gaps inside screens that do work:
 
 - No users or passwords.
-- No TDS.
+- TDS covers non-salary deduction only: no TCS, e-TDS details, lower deduction certificates, Form 140 or audit reports.
 - Serial numbers cannot be entered as opening stock, or on challans, stock journals, production or stock transfers. Serial ageing and on-account reports are not built.
 - Only some batch-wise reports are built.
 - A voucher that other vouchers use (a bill with a receipt against it, an order with a bill) cannot be cancelled until those are changed. A cancelled voucher cannot be printed.

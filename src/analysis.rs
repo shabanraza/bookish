@@ -30,6 +30,7 @@ pub struct Options {
     pub ageing: crate::reports::Ageing,
     pub batch: crate::batch::Shown,
     pub serial: crate::serial::Shown,
+    pub tds: crate::tds::Shown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

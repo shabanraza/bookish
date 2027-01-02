@@ -1,9 +1,12 @@
+mod pdc;
+mod users;
 pub mod fonts;
 pub mod forms;
 pub mod icons;
 pub mod menu;
 pub mod pick;
 pub mod sheet;
+pub mod tds;
 
 use crate::alarms::{self, About};
 use crate::backup::{self, Plan};
@@ -33,6 +36,10 @@ pub enum View {
 pub enum PickFor {
     Source,
     Type,
+    Fifo(bool),
+    FifoShown(bool),
+    FifoAge(bool),
+    FifoAgeFor(bool),
     AddVoucher,
     Parties,
     Items,
@@ -43,6 +50,9 @@ pub enum PickFor {
     BatchLevel(Report, i64),
     BatchWhen(Report, i64, i64),
     Serial,
+    TdsCat,
+    TdsRefs(bool),
+    TdsWho(bool, bool),
 }
 
 pub struct Tab {
@@ -85,8 +95,12 @@ pub enum Do {
     Batches,
     Serials,
     Activate,
+    TdsDefaults,
+    TdsCalc(usize, bool),
+    TdsSkip(usize, bool),
     DeleteVoucher(i64),
     DeleteMaster(Master, i64),
+    DeleteUser(i64),
     Exit,
     Leave,
     Close(bool),
@@ -107,6 +121,10 @@ pub struct Dialog {
 
 pub enum Cmd {
     Pop,
+    TdsPost(Vec<crate::tds::Ref>, usize, bool),
+    TdsRefs(Vec<String>),
+    TdsInfo(Vec<(&'static str, String)>),
+    Deposit(Option<crate::tds::Deposit>),
     Push(Screen),
     Ask(Dialog),
     Msg(String),
@@ -121,6 +139,8 @@ pub enum Cmd {
     Levels(bool, Vec<Level>),
     Critical(String, String),
     Cancel(String),
+    Transport(Option<crate::voucher::Transport>),
+    Transporter(i64, String),
     Batches(Vec<crate::batch::Batch>),
     QuitBatch,
     FeatureSettings(Vec<(&'static str, String)>),
@@ -138,6 +158,8 @@ pub enum Cmd {
 pub struct App {
     pub dir: PathBuf,
     pub db: Option<Db>,
+    pub user: Option<crate::users::User>,
+    locked: Option<Db>,
     pub stack: Vec<Screen>,
     pub dlg: Option<Dialog>,
     held: Option<Held>,
@@ -159,15 +181,21 @@ pub struct App {
     exit: bool,
     next: Option<PathBuf>,
     wrong: String,
+    good: String,
+    toast: (String, f64),
     answered: Option<(f64, egui::Pos2)>,
 }
 
-const BAR: Color32 = Color32::from_rgb(38, 50, 92);
-const SOFT: Color32 = Color32::from_rgb(120, 130, 165);
-const MENU_W: f32 = 310.0;
+const BAR: Color32 = Color32::from_rgb(18, 63, 61);
+const SOFT: Color32 = Color32::from_rgb(112, 152, 148);
+const MENU_W: f32 = 300.0;
+const HEAD: f32 = 36.0;
+const FIXED_FROM: f32 = 1280.0;
+const WIDEST_TABLE: f32 = 1100.0;
 const SCREEN_FILE: &str = "Screen Settings.txt";
 const WRONG: Color32 = Color32::from_rgb(170, 30, 20);
-const TITLE: Color32 = Color32::from_rgb(200, 90, 20);
+const TITLE: Color32 = Color32::from_rgb(15, 118, 110);
+const PANEL: Color32 = Color32::from_rgb(250, 251, 253);
 const PLANNED: Color32 = Color32::from_rgb(150, 152, 158);
 
 fn tint(s: &Screen) -> Color32 {
@@ -191,6 +219,10 @@ fn ask(title: &str, text: impl Into<String>, yes: Do, default_yes: bool) -> Dial
     Dialog { title: title.into(), text: text.into(), btns: vec![("Yes", yes), ("No", Do::Nothing)], sel: usize::from(!default_yes) }
 }
 
+fn tds_box(text: String, row: usize, enter: bool, crossed: bool) -> Dialog {
+    Dialog { title: "TDS Calculation !".into(), text, btns: vec![("Yes", Do::TdsCalc(row, enter)), ("No", Do::TdsSkip(row, enter))], sel: usize::from(!crossed) }
+}
+
 fn alarm_box(text: &str, block: bool, yes: Do, no: Do) -> Dialog {
     if block {
         return Dialog { title: "Not allowed".into(), text: format!("{text}\nYou cannot continue with this."), btns: vec![("OK", no)], sel: 0 };
@@ -211,7 +243,7 @@ impl App {
         let nodes = menu::SECTIONS.iter().map(|s| menu::parse(s.1)).collect::<Res<Vec<_>>>()?;
         let kept = std::fs::read_to_string(dir.join(SCREEN_FILE)).map_or(true, |t| !t.contains("Menu=N"));
         let mut a = App {
-            dir, db: None, stack: vec![], dlg: None, held: None, msg: String::new(), today, vdate: today, quiet: false, picked: None, last_file: PathBuf::new(), menu_open: kept, menu_kept: kept, section: 1, nodes,
+            dir, db: None, user: None, locked: None, stack: vec![], dlg: None, held: None, msg: String::new(), good: String::new(), toast: Default::default(), today, vdate: today, quiet: false, picked: None, last_file: PathBuf::new(), menu_open: kept, menu_kept: kept, section: 1, nodes,
             expanded: BTreeSet::new(), cur: 0, menu_moved: false, last: HashMap::new(), clip: None, exit: false, next: None, wrong: String::new(), answered: None,
         };
         a.run(vec![Cmd::Act(Act::Companies)]);
@@ -232,7 +264,14 @@ impl App {
         let mut paths = vec![];
         let table = match view {
             View::Report(r) => reports::run(self.db()?, r, &filter)?,
-            View::List(v, _) => reports::voucher_list(self.db()?, &filter, Some(v))?,
+            View::List(v, op) => {
+                let db = self.db()?;
+                let mut t = reports::voucher_list(db, &filter, Some(v))?;
+                if op == Op::Modify {
+                    pdc::add_waiting(db, &mut t, v, &filter)?;
+                }
+                t
+            }
             View::Master(k, _) => self.master_list(k)?,
             View::Import(_) => return Err("Press F2 to check the file first".into()),
             View::Companies => {
@@ -250,6 +289,7 @@ impl App {
                 t
             }
             View::Backups => {
+                self.may("backup")?;
                 let mut t = Table::new("Restore Backup", &[("Company", false), ("Backup Date and Time", false), ("Note", false), ("File", false), ("Folder", false)]);
                 for (when, p) in self.backups() {
                     let file = p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
@@ -342,6 +382,14 @@ impl App {
                 }
                 t
             }
+            Master::TdsCategory => {
+                let mut t = Table::new(&title, &[("Name", false), ("Section", false), ("Section Code", false), ("W.e.f", false)]);
+                for c in crate::tds::categories(db)? {
+                    let wef = if c.wef.is_empty() { String::new() } else { money::show_date(money::from_iso(&c.wef)) };
+                    t.add(link(c.id), vec![c.name, c.section, c.code, wef]);
+                }
+                t
+            }
             Master::Simple(s) => {
                 let mut t = Table::new(&title, &[("Name", false)]);
                 for (id, n) in db.simple(s)? {
@@ -418,6 +466,11 @@ impl App {
         Ok(s)
     }
 
+    fn fifo_sheet(&self, r: Report, one: bool) -> Res<Sheet> {
+        let head = forms::fifo_fields(crate::fifo::latest_date(self.db()?)?, one);
+        Ok(Sheet::new(What::Report(View::Report(r)), r.title(), head, vec![]))
+    }
+
     fn batch_report(&self, r: Report, who: i64, detail: i64, range: bool) -> Res<Sheet> {
         let (from, to) = self.period();
         let head = forms::batch_fields(self.db()?, r, who, detail, range, from, to)?;
@@ -439,6 +492,22 @@ impl App {
     }
 
     fn act(&mut self, a: Act) -> Res<Vec<Cmd>> {
+        let right = match a {
+            Act::Voucher(_, Op::Add) => Some("add"),
+            Act::Voucher(_, Op::Modify) => Some("modify"),
+            Act::Master(_, Op::Add | Op::Modify) | Act::Import(_) => Some("masters"),
+            Act::Voucher(..) | Act::Master(..) | Act::Report(_) => Some("reports"),
+            Act::Company => Some("company"),
+            Act::Options | Act::InvoiceSetup | Act::SlipSetup | Act::Alarms | Act::Counter | Act::BulkTax => Some("config"),
+            Act::Backup | Act::BackupSetup => Some("backup"),
+            Act::UserAdd | Act::UserModify | Act::UserList => Some("users"),
+            Act::Pdc => Some("modify"),
+            Act::Fifo(_) | Act::FifoAge(_) => Some("reports"),
+            Act::Companies | Act::Keys | Act::Planned => None,
+        };
+        if let Some(r) = right {
+            self.may(r)?;
+        }
         let sheet = |s: Sheet| Ok(vec![Cmd::Push(Screen::Sheet(Box::new(s)))]);
         let (from, to) = self.period();
         let base = Filter { from, to, account: 0, item: 0, stock: true, bank: Default::default(), show: Default::default(), prices: Default::default(), profit: Default::default(), numbers: Default::default(), analysis: Default::default() };
@@ -454,6 +523,9 @@ impl App {
                         s.set("series", l.pick_id("series"), l.text("series"));
                     }
                     forms::recalc(self.db()?, &mut s)?;
+                }
+                if v == VType::Sales {
+                    forms::counter_start(self.db()?, &mut s, self.today)?;
                 }
                 sheet(s)
             }
@@ -479,6 +551,10 @@ impl App {
                 self.db()?;
                 sheet(pick_list(PickFor::Serial, "Report to be shown for", &["One Item", "Group of Items", "All Items"]))
             }
+            Act::Report(Report::TdsDeductions) => {
+                self.db()?;
+                sheet(pick_list(PickFor::TdsCat, "TDS Categories to be shown", &["All TDS Category", "Selected Category"]))
+            }
             Act::Report(Report::SerialHistory) => sheet(self.serial_report(Report::SerialHistory, 0)?),
             Act::Report(r) => sheet(self.report_sheet(r)?),
             Act::Company => sheet(forms::company_sheet(Some(&self.db()?.company()?), self.today)),
@@ -498,6 +574,25 @@ impl App {
                 Ok(vec![Cmd::Msg(format!("Backup saved and checked: {}{}", m.path.display(), m.problem.map_or(String::new(), |p| format!(". {p}"))))])
             }
             Act::Alarms => sheet(forms::alarms_sheet(self.db()?)),
+            Act::Pdc => sheet(pdc::ask_sheet(self.db()?)?),
+            Act::FifoAge(recv) => {
+                self.db()?;
+                sheet(pick_list(PickFor::FifoAge(recv), "Report to be shown", &["Party Wise", "Party Group Wise"]))
+            }
+            Act::Fifo(recv) => {
+                self.db()?;
+                sheet(pick_list(PickFor::Fifo(recv), "Generate Report for", &["All Parties", "One Party"]))
+            }
+            Act::Counter => sheet(forms::counter_sheet(self.db()?)?),
+            Act::UserAdd if self.db()?.users()?.is_empty() => Ok(vec![Cmd::Ask(Dialog { title: "Can't Add User !!".into(), text: "You are not allowed to Add User as 'User Authentication' has been disabled.".into(), btns: vec![("OK", Do::Nothing)], sel: 0 })]),
+            Act::UserAdd => sheet(users::user_sheet(None)),
+            Act::UserModify if self.db()?.users()?.is_empty() => sheet(users::auth_sheet(self.db()?)?),
+            Act::UserModify => sheet(users::pick_sheet()),
+            Act::UserList => {
+                let list: Vec<String> = self.db()?.users()?.into_iter().map(|u| if u.superuser { format!("{} (Super User)", u.name) } else { u.name }).collect();
+                let text = if list.is_empty() { "User Authentication is disabled, so there are no users.".into() } else { list.join("\n") };
+                Ok(vec![Cmd::Ask(Dialog { title: "List of Users".into(), text, btns: vec![("OK", Do::Nothing)], sel: 0 })])
+            }
             Act::Planned => Ok(vec![Cmd::Msg("This screen is not built yet. See CHECKLIST.md for what works today".into())]),
         }
     }
@@ -691,6 +786,41 @@ impl App {
                 }
                 return self.one(Cmd::Save);
             }
+            Cmd::TdsPost(refs, row, enter) => {
+                self.stack.pop();
+                self.with_top(|db, s| {
+                    tds::post(db, s, refs, row)?;
+                    forms::recalc(db, s)
+                })?;
+                if enter {
+                    let cmds = self.sheet_key(Key::Enter);
+                    self.run(cmds);
+                }
+            }
+            Cmd::TdsRefs(list) => {
+                self.stack.pop();
+                if let Some(s) = self.top_sheet() {
+                    for (r, no) in s.tds.iter_mut().zip(list) {
+                        r.ref_no = no;
+                    }
+                    s.tds_seen = true;
+                }
+                return self.one(Cmd::Save);
+            }
+            Cmd::Deposit(found) => {
+                self.stack.pop();
+                if let Some(s) = self.top_sheet() {
+                    (s.deposit, s.tds_seen) = (found, true);
+                }
+                return self.one(Cmd::Save);
+            }
+            Cmd::TdsInfo(set) => {
+                self.stack.pop();
+                if let Some(s) = self.top_sheet() {
+                    (s.tds_info, s.tds_seen) = (set, true);
+                }
+                return self.one(Cmd::Save);
+            }
             Cmd::Openings(v) => {
                 self.stack.pop();
                 if let Some(s) = self.top_sheet() {
@@ -711,12 +841,36 @@ impl App {
                 if id == 0 {
                     return Err("Choose one from the list first".into());
                 }
+                let asked = match (what, id) {
+                    (PickFor::Fifo(recv), 1) => Some(pick_list(PickFor::FifoShown(recv), "Report to be shown", &["Bill-Wise", "Summary Only"])),
+                    (PickFor::Fifo(recv), _) => Some(self.fifo_sheet(if recv { Report::FifoReceivable } else { Report::FifoPayable }, true)?),
+                    (PickFor::FifoShown(true), n) => Some(self.fifo_sheet(if n == 1 { Report::FifoReceivable } else { Report::FifoReceivableSummary }, false)?),
+                    (PickFor::FifoShown(false), n) => Some(self.fifo_sheet(if n == 1 { Report::FifoPayable } else { Report::FifoPayableSummary }, false)?),
+                    (PickFor::FifoAge(recv), 1) => Some(pick_list(PickFor::FifoAgeFor(recv), "Generate Report for", &["All Parties", "One Party"])),
+                    (PickFor::FifoAge(recv), _) => {
+                        let r = if recv { Report::FifoAgeReceivableGroups } else { Report::FifoAgePayableGroups };
+                        let head = forms::fifo_group_fields(crate::fifo::latest_date(self.db()?)?);
+                        Some(Sheet::new(What::Report(View::Report(r)), r.title(), head, vec![]))
+                    }
+                    (PickFor::FifoAgeFor(recv), n) => Some(self.fifo_sheet(if recv { Report::FifoAgeReceivable } else { Report::FifoAgePayable }, n == 2)?),
+                    _ => None,
+                };
+                if let Some(s) = asked {
+                    return self.one(Cmd::Push(Screen::Sheet(Box::new(s))));
+                }
                 self.stack.pop();
                 let next = match (what, id) {
                     (PickFor::Batch(r), n) => Some(pick_list(PickFor::BatchLevel(r, n), "Level of details to be shown", &["Entry-wise Details", "Summary only"])),
                     (PickFor::BatchLevel(Report::BatchExpiring, who), n) => Some(pick_list(PickFor::BatchWhen(Report::BatchExpiring, who, n), "Expiring Batches to be shown", &["Till Date", "Date-Range"])),
                     (PickFor::BatchLevel(r, who), n) => Some(self.batch_report(r, who, n, false)?),
                     (PickFor::BatchWhen(r, who, detail), n) => Some(self.batch_report(r, who, detail, n == 2)?),
+                    (PickFor::TdsCat, n) => Some(pick_list(PickFor::TdsRefs(n == 2), "References to be shown", &["All References", "Pending References"])),
+                    (PickFor::TdsRefs(selected), n) => Some(pick_list(PickFor::TdsWho(selected, n == 2), "Deductees to be shown", &["All Deductee", "One Deductee"])),
+                    (PickFor::TdsWho(selected, pending), n) => {
+                        let (from, to) = self.period();
+                        let head = tds::report_fields(pending, selected, n == 2, from, to);
+                        Some(Sheet::new(What::Report(View::Report(Report::TdsDeductions)), Report::TdsDeductions.title(), head, vec![]))
+                    }
                     (PickFor::Serial, n) => Some(self.serial_report(Report::SerialStock, n)?),
                     (PickFor::Ageing(r), n) => {
                         let mut s = self.report_sheet(r)?;
@@ -793,6 +947,24 @@ impl App {
                 }
                 return self.one(Cmd::Save);
             }
+            Cmd::Transport(t) => {
+                self.stack.pop();
+                if let Some(s) = self.top_sheet() {
+                    (s.transport, s.transport_seen) = (t, true);
+                }
+                return self.commit_top();
+            }
+            Cmd::Transporter(id, name) => {
+                self.stack.pop();
+                if let Some(s) = self.top_sheet() {
+                    s.set("transporter", id, name);
+                    s.edit = None;
+                    s.dirty = true;
+                    if let Some(n) = s.head.iter().position(|f| f.key == "grno") {
+                        s.pos = Pos::Head(n);
+                    }
+                }
+            }
             Cmd::Cancel(why) => {
                 self.stack.pop();
                 let Some(id) = self.top_sheet().map(|s| s.id) else { return Ok(()) };
@@ -802,6 +974,7 @@ impl App {
                 self.one(Cmd::Pop)?;
                 self.refresh();
                 self.msg = format!("{} voucher {} cancelled", d.vtype.title(), d.number);
+                self.good.clone_from(&self.msg);
             }
             Cmd::Levels(sale, list) => {
                 self.stack.pop();
@@ -835,6 +1008,7 @@ impl App {
                     }
                 }
                 self.msg = on.map_or("Marked as not cleared".into(), |d| format!("Cleared on {}", money::show_date(d)));
+                self.good.clone_from(&self.msg);
             }
             Cmd::Replace(s) => {
                 self.stack.pop();
@@ -889,6 +1063,7 @@ impl App {
                     let next = self.next.take();
                     self.closed(next)?;
                     self.msg = format!("Backup saved. {}", self.msg);
+                    self.good.clone_from(&self.msg);
                     return Ok(());
                 }
                 Some(p) => Dialog { title: "Backup saved in the Backups folder".into(), text: format!("{p}\n\nThe backup was saved here instead:\n{}", m.path.display()), btns: vec![("OK", Do::Close(false))], sel: 0 },
@@ -904,6 +1079,38 @@ impl App {
             return Ok(());
         };
         let db = Db::open(&p)?;
+        self.user = None;
+        if !db.users()?.is_empty() {
+            (self.db, self.locked) = (None, Some(db));
+            self.stack.clear();
+            self.menu_open = false;
+            self.stack.push(Screen::Sheet(Box::new(users::login_sheet())));
+            return Ok(());
+        }
+        self.enter(db)
+    }
+
+    fn may(&self, right: &str) -> Res<()> {
+        match &self.user {
+            Some(u) if !u.may(right) => Err(crate::users::REFUSED.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn login(&mut self, name: &str, password: &str) -> Res<()> {
+        let found = self.locked.as_ref().ok_or("Open a company first")?.login(name, password)?;
+        let Some(user) = found else {
+            if let Some(s) = self.top_sheet() {
+                s.set("password", 0, "");
+            }
+            return Err("Wrong User Name or Password".into());
+        };
+        let db = self.locked.take().ok_or("Open a company first")?;
+        self.user = Some(user);
+        self.enter(db)
+    }
+
+    fn enter(&mut self, db: Db) -> Res<()> {
         let c = db.company()?;
         self.vdate = self.today.max(c.books_from);
         self.db = Some(db);
@@ -912,6 +1119,7 @@ impl App {
         self.clip = None;
         (self.menu_open, self.section, self.cur) = (self.menu_kept, 1, 0);
         self.msg = format!("{} is open", c.name);
+        self.good.clone_from(&self.msg);
         Ok(())
     }
 
@@ -952,12 +1160,37 @@ impl App {
                     }
                     d.due_date = s.due;
                 }
+                if v == VType::Journal {
+                    tds::check_lines(s)?;
+                }
+                if !s.due_seen && v == VType::Journal {
+                    for row in 0..s.grids[0].rows.len() {
+                        if let Some((ask, crossed)) = tds::question(db, s, row)? {
+                            self.dlg = Some(tds_box(ask, row, false, crossed));
+                            return Ok(());
+                        }
+                    }
+                    if !d.tds.is_empty() && !s.tds_seen {
+                        let o = tds::refs_sheet(db, s)?;
+                        return self.one(Cmd::Push(Screen::Sheet(Box::new(o))));
+                    }
+                }
+                if v == VType::Payment && db.option("tds") && !s.tds_seen {
+                    if let Some(o) = tds::deposit_sheet(db, s, &d)? {
+                        return self.one(Cmd::Push(Screen::Sheet(Box::new(o))));
+                    }
+                }
                 for w in voucher::warnings(db, &d)? {
                     text += &format!("Note: {w}\n");
                 }
                 text += "Save this voucher ?";
             }
             What::Master(k) => {
+                if let (Master::Account, Some(db), false) = (k, db, s.tds_seen) {
+                    if let Some(o) = tds::account_sheet(db, s)? {
+                        return self.one(Cmd::Push(Screen::Sheet(Box::new(o))));
+                    }
+                }
                 if let (Master::Account, Some(db), false) = (k, db, s.due_seen) {
                     if db.option("brs") && db.bank_groups()?.contains(&s.pick_id("group")) {
                         let o = forms::cheques_sheet(db, s, 1)?;
@@ -1000,7 +1233,59 @@ impl App {
             What::Company { create } => text = if create { "Create this company ?" } else { "Save the company details ?" }.into(),
             What::Options => text = "Save these options ?".into(),
             What::Alarms => text = "Save the warning alarms ?".into(),
+            What::Counter => text = "Save this configuration ?".into(),
             What::BulkTax => text = "Save these changes ?".into(),
+            What::Login => {
+                let (name, password) = (s.text("name").to_string(), s.text("password").to_string());
+                return self.login(&name, &password);
+            }
+            What::Pdc => {
+                let next = pdc::list_sheet(db.ok_or("Open a company first")?, s)?;
+                return self.one(Cmd::Replace(Box::new(next)));
+            }
+            What::PdcList => {
+                let (ids, retain) = (pdc::chosen(s), s.yes("retain"));
+                if ids.is_empty() {
+                    return Err("Select at least one cheque".into());
+                }
+                self.may("modify")?;
+                let db = self.db.as_mut().ok_or("Open a company first")?;
+                for id in ids {
+                    crate::pdc::regularize(db, id, retain)?;
+                }
+                self.stack.pop();
+                self.msg = "Vouchers regularized successfully".into();
+                self.good.clone_from(&self.msg);
+                return Ok(());
+            }
+            What::UserPick => {
+                let db = db.ok_or("Open a company first")?;
+                let u = db.users()?.into_iter().find(|u| u.id == s.pick_id("user")).ok_or("Select a user")?;
+                let next = if u.superuser { users::auth_sheet(db)? } else { users::user_sheet(Some(&u)) };
+                return self.one(Cmd::Replace(Box::new(next)));
+            }
+            What::Auth => {
+                let (on, password) = (s.yes("auth"), users::password(s)?);
+                if on && (s.text("name").trim().is_empty() || s.id == 0 && password.is_none()) {
+                    return Err("Enter the User Name and Password".into());
+                }
+                if on && s.id == 0 {
+                    text += "Note: If you forget this password, the company cannot be opened.\n";
+                }
+                if !on && s.id > 0 {
+                    text += "Note: This will remove every user and their rights.\n";
+                }
+                text += "Save this configuration ?";
+            }
+            What::User => {
+                users::password(s)?;
+                text = "Save this user ?".into();
+            }
+            What::Transporter => {
+                let (name, gstin) = (s.text("name").trim().to_string(), s.text("gstin").to_string());
+                let id = self.db.as_mut().ok_or("Open a company first")?.add_transporter(&name, &gstin)?;
+                return self.one(Cmd::Transporter(id, name));
+            }
             What::InvoiceSetup | What::SlipSetup => {
                 if s.yes("inv_qr") && !print::upi_ok(&db.ok_or("Open a company first")?.company()?.upi) {
                     text += "Note: No code will print until your UPI ID is filled in, for example name@bank. It is in Modify Company\n";
@@ -1028,7 +1313,7 @@ impl App {
                 let date = |k: &str| money::parse_date(s.text(k));
                 let to = date("to")?;
                 let from = if s.f("from").is_some() { date("from")? } else { to };
-                let f = Filter { from, to, account: s.pick_id("account"), item: s.pick_id("item"), stock: s.f("stock").is_none() || s.yes("stock"), bank: forms::bank_options(s)?, show: forms::units_shown(s), prices: forms::prices_shown(s), profit: forms::profit_shown(s), numbers: if s.f("vtype").is_some() { forms::numbers_shown(s) } else { Default::default() }, analysis: crate::analysis::Options { ageing: forms::ageing_shown(s)?, batch: forms::batch_shown(s)?, serial: forms::serial_shown(s)?, ..forms::analysis_shown(s) } };
+                let f = Filter { from, to, account: s.pick_id("account"), item: s.pick_id("item"), stock: s.f("stock").is_none() || s.yes("stock"), bank: forms::bank_options(s)?, show: forms::units_shown(s), prices: forms::prices_shown(s), profit: forms::profit_shown(s), numbers: if s.f("vtype").is_some() { forms::numbers_shown(s) } else { Default::default() }, analysis: crate::analysis::Options { ageing: forms::ageing_shown(s)?, batch: forms::batch_shown(s)?, serial: forms::serial_shown(s)?, tds: tds::report_shown(s)?, ..forms::analysis_shown(s) } };
                 if s.f("snarr").is_some() {
                     self.db.as_ref().ok_or("Open a company first")?.remember("brs_narr", s.text("snarr"))?;
                 }
@@ -1074,9 +1359,16 @@ impl App {
     }
 
     fn commit_top(&mut self) -> Res<()> {
+        if let (Some(Screen::Sheet(s)), Some(db)) = (self.stack.last(), self.db.as_ref()) {
+            if s.what == What::Voucher(VType::Sales) && !s.transport_seen && db.asks_transport(s.pick_id("series")) {
+                let o = forms::transport_sheet(db, s)?;
+                return self.one(Cmd::Push(Screen::Sheet(Box::new(o))));
+            }
+        }
         let Some(Screen::Sheet(mut s)) = self.stack.pop() else { return Ok(()) };
         if let Err(e) = self.commit_sheet(&mut s) {
-            (s.due_seen, s.batch_seen, s.serial_seen) = (false, false, false);
+            s.transport_seen = false;
+            (s.due_seen, s.batch_seen, s.serial_seen, s.tds_seen) = (false, false, false, false);
             self.stack.push(Screen::Sheet(s));
             return Err(e);
         }
@@ -1096,20 +1388,44 @@ impl App {
                 return self.one(Cmd::OpenCompany(p));
             }
             self.msg = "Company details saved".into();
+            self.good.clone_from(&self.msg);
             return self.db.as_mut().ok_or("Open a company first")?.save_company(&c);
         }
         if s.what == What::BackupSetup {
             forms::backup_plan(s).save(&self.dir)?;
             self.msg = "Backup settings saved".into();
+            self.good.clone_from(&self.msg);
             return Ok(());
+        }
+        match s.what {
+            What::Voucher(_) => self.may(if s.id == 0 { "add" } else { "modify" })?,
+            What::Master(_) => self.may("masters")?,
+            _ => {}
         }
         let db = self.db.as_mut().ok_or("Open a company first")?;
         match s.what {
+            What::Auth => {
+                if s.yes("auth") {
+                    let id = db.save_user(s.id, s.text("name"), users::password(s)?, true, "")?;
+                    self.user = db.users()?.into_iter().find(|u| u.id == id);
+                } else {
+                    db.remove_users()?;
+                    self.user = None;
+                }
+                self.msg = "User configuration saved".into();
+                self.good.clone_from(&self.msg);
+            }
+            What::User => {
+                db.save_user(s.id, s.text("name"), users::password(s)?, false, &users::rights(s))?;
+                self.msg = format!("User {} saved", s.text("name"));
+                self.good.clone_from(&self.msg);
+            }
             What::Voucher(v) => {
                 let d = forms::to_draft(db, s)?;
                 let id = voucher::save(db, &d)?;
                 self.vdate = d.date;
                 self.msg = format!("{} voucher {} saved", v.title(), voucher::load(db, id)?.number);
+                self.good.clone_from(&self.msg);
                 self.last.insert(v.code(), s.clone());
                 if s.id == 0 {
                     self.one(Cmd::Act(Act::Voucher(v, Op::Add)))?;
@@ -1121,6 +1437,7 @@ impl App {
             What::Master(k) => {
                 let (id, name) = forms::save_master(db, s, k)?;
                 self.msg = format!("{} {name} saved", forms::master_title(k));
+                self.good.clone_from(&self.msg);
                 if s.nested {
                     if let Some(p) = self.top_sheet() {
                         p.opts = vec![(id, name.clone(), String::new())];
@@ -1146,7 +1463,7 @@ impl App {
                 }
             }
             What::Options => {
-                let v: Vec<(String, bool)> = s.head.iter().map(|f| (f.key.to_string(), f.t == "Y")).collect();
+                let v: Vec<(String, bool)> = s.head.iter().filter(|f| f.k == K::YesNo).map(|f| (f.key.to_string(), f.t == "Y")).collect();
                 db.set_options(&v)?;
                 let batch: Vec<(String, String)> = s.settings.iter().filter(|x| crate::batch::SETTINGS.iter().any(|k| k.0 == x.0) && x.1 != crate::batch::setting(db, x.0)).map(|x| (x.0.to_string(), x.1.clone())).collect();
                 if !batch.is_empty() {
@@ -1157,17 +1474,26 @@ impl App {
                     db.save_settings("Serial No.-wise Detail Options", &serial)?;
                 }
                 self.msg = "Options saved".into();
+                self.good.clone_from(&self.msg);
+            }
+            What::Counter => {
+                db.set_counter(s.pick_id("series"), (s.text("pos") == "Y").then(|| s.pick_id("posparty")))?;
+                db.set_asks_transport(s.pick_id("series"), s.text("transport") == "Y")?;
+                self.msg = "Voucher configuration saved".into();
+                self.good.clone_from(&self.msg);
             }
             What::Alarms => {
                 let level = |f: &Fld| alarms::LEVELS.iter().position(|l| *l == f.t).map_or_else(|| f.t.clone(), |n| n.to_string());
                 let v: Vec<(String, String)> = s.head.iter().filter(|f| f.k != K::Show).map(|f| (format!("alarm_{}", f.key), level(f))).collect();
                 db.save_settings(&s.title, &v)?;
                 self.msg = "Warning alarms saved".into();
+                self.good.clone_from(&self.msg);
                 self.stack.push(Screen::Sheet(Box::new(forms::alarms_sheet(self.db()?))));
             }
             What::BulkTax => {
                 let n = forms::save_bulk_tax(db, s)?;
                 self.msg = format!("{n} item{} updated", if n == 1 { "" } else { "s" });
+                self.good.clone_from(&self.msg);
             }
             What::InvoiceSetup | What::SlipSetup => {
                 if let Err((key, e)) = print::check_logo(s.yes("inv_logo"), s.text("inv_logo_path"), s.text("inv_logo_h"), s.text("inv_logo_w")) {
@@ -1177,6 +1503,7 @@ impl App {
                 let v: Vec<(String, String)> = s.head.iter().map(|f| (f.key.to_string(), f.t.clone())).collect();
                 db.save_settings(&s.title, &v)?;
                 self.msg = "Print settings saved".into();
+                self.good.clone_from(&self.msg);
             }
             _ => {}
         }
@@ -1214,9 +1541,15 @@ impl App {
             s.straight = false;
         }
         match d {
+            Do::DeleteVoucher(_) | Do::CancelNote | Do::Activate => self.may("delete")?,
+            Do::DeleteMaster(..) => self.may("mdelete")?,
+            Do::DeleteUser(_) => self.may("users")?,
+            _ => {}
+        }
+        match d {
             Do::Nothing => {
                 if let Some(s) = self.top_sheet() {
-                    (s.due_seen, s.hsn_seen, s.batch_seen, s.serial_seen) = (false, false, false, false);
+                    (s.due_seen, s.hsn_seen, s.batch_seen, s.serial_seen, s.tds_seen) = (false, false, false, false, false);
                 }
             }
             Do::Go => {
@@ -1298,6 +1631,26 @@ impl App {
                     self.one(Cmd::Batches(list))?;
                 }
             }
+            Do::TdsDefaults => {
+                crate::tds::create_defaults(self.db.as_mut().ok_or("Open a company first")?)?;
+                self.dlg = Some(Dialog { title: "TDS/TCS".into(), text: "Default TDS Categories have been created".into(), btns: vec![("OK", Do::Nothing)], sel: 0 });
+            }
+            Do::TdsCalc(row, enter) => {
+                let Some(Screen::Sheet(s)) = self.stack.last() else { return Ok(()) };
+                let o = tds::calc_sheet(self.db()?, s, row, enter)?;
+                self.one(Cmd::Push(Screen::Sheet(Box::new(o))))?;
+            }
+            Do::TdsSkip(row, enter) => {
+                if let Some(s) = self.top_sheet() {
+                    tds::skip(s, row);
+                }
+                if enter {
+                    let cmds = self.sheet_key(Key::Enter);
+                    self.run(cmds);
+                } else {
+                    self.one(Cmd::Save)?;
+                }
+            }
             Do::Serials => {
                 if let Some(s) = self.top_sheet() {
                     let list = forms::serial_list(s);
@@ -1311,6 +1664,14 @@ impl App {
                 s.dirty = true;
                 Ok(())
             })?,
+            Do::DeleteUser(id) => {
+                let db = self.db.as_mut().ok_or("Open a company first")?;
+                let name = db.users()?.into_iter().find(|u| u.id == id).map(|u| u.name).unwrap_or_default();
+                db.delete_user(id)?;
+                self.stack.pop();
+                self.msg = format!("User {name} deleted");
+                self.good.clone_from(&self.msg);
+            }
             Do::DeleteVoucher(id) => {
                 voucher::delete(self.db.as_mut().ok_or("Open a company first")?, id)?;
                 self.after_delete();
@@ -1396,12 +1757,14 @@ impl App {
                 s.edit = None;
                 s.set("file", 0, p.to_string_lossy());
                 self.msg = "File chosen. Press F2 to check it".into();
+                self.good.clone_from(&self.msg);
             }
         }
     }
 
     fn after_delete(&mut self) {
         self.msg = "Deleted".into();
+        self.good.clone_from(&self.msg);
         if matches!(self.stack.last(), Some(Screen::Sheet(_))) {
             self.run(vec![Cmd::Pop]);
         }
@@ -1414,6 +1777,7 @@ impl App {
         let p = dir.join(format!("{}_{}.{ext}", safe_name(name), chrono::Local::now().format("%Y%m%d_%H%M%S")));
         std::fs::write(&p, body).map_err(e2s)?;
         self.msg = format!("Saved {}", p.display());
+        self.good.clone_from(&self.msg);
         if !self.quiet {
             std::process::Command::new("rundll32").arg("url.dll,FileProtocolHandler").arg(&p).spawn().map_err(e2s)?;
         }
@@ -1594,12 +1958,31 @@ impl App {
             if v.kind() == Kind::Accounting {
                 if let Pos::Cell(0, _, c) = s.pos {
                     let amount = if forms::single_entry(v) { c == 1 } else { c == 2 || c == 3 };
+                    if v == VType::Journal && c == 3 {
+                        if let Pos::Cell(0, row, _) = s.pos {
+                            if let Some((ask, crossed)) = tds::question(db, s, row)? {
+                                self.dlg = Some(tds_box(ask, row, true, crossed));
+                                return Ok(vec![]);
+                            }
+                        }
+                    }
                     if amount {
                         if let Some(b) = forms::bills_sheet(db, s)? {
                             return Ok(vec![Cmd::Push(Screen::Sheet(Box::new(b)))]);
                         }
                     }
                 }
+            }
+            if let Some(r) = forms::counter_pick(db, s)? {
+                if !self.stops(s, Held::Key(Key::Enter))? {
+                    let grid = &mut s.grids[0];
+                    if r + 1 == grid.rows.len() {
+                        let b = grid.blank();
+                        grid.rows.push(b);
+                    }
+                    s.pos = Pos::Cell(0, r + 1, 0);
+                }
+                return Ok(vec![]);
             }
             let more = s.forward();
             forms::recalc(db, s)?;
@@ -1632,6 +2015,32 @@ impl App {
                 }
             }
             s.forward();
+            return Ok(vec![]);
+        }
+        if forms::tds_button(s) {
+            return Ok(vec![Cmd::Ask(ask("TDS/TCS", "Create Default TDS Categories ?", Do::TdsDefaults, true))]);
+        }
+        if s.what == What::TdsCalc {
+            return Ok(vec![]);
+        }
+        if let (What::TdsRefs, Pos::Cell(0, r, _)) = (&s.what, s.pos) {
+            if r + 1 == s.grids[0].rows.len() {
+                return Ok(vec![Cmd::Save]);
+            }
+            s.pos = Pos::Cell(0, r + 1, 0);
+            return Ok(vec![]);
+        }
+        if s.what == What::Deposit {
+            let head = |s: &Sheet, key: &str| s.head.iter().position(|f| f.key == key).map_or(s.pos, Pos::Head);
+            match s.pos {
+                Pos::Head(i) if s.head[i].key == "quarter" && !s.grids[0].rows.is_empty() => s.pos = Pos::Cell(0, 0, 0),
+                Pos::Head(i) if s.head[i].key == "bsr" => return Ok(vec![Cmd::Save]),
+                Pos::Head(_) => {
+                    s.forward();
+                }
+                Pos::Cell(_, r, _) if r + 1 < s.grids[0].rows.len() => s.pos = Pos::Cell(0, r + 1, 0),
+                Pos::Cell(..) => s.pos = head(s, "interest"),
+            }
             return Ok(vec![]);
         }
         if let Some(c) = forms::critical_sheet(s).or_else(|| forms::batch_setup(s)).or_else(|| forms::serial_setup(s)) {
@@ -1796,6 +2205,10 @@ impl App {
                     Src::Bom => Master::Bom,
                     Src::Series(_) => Master::Series,
                     Src::TaxCategory => Master::TaxCategory,
+                    Src::Transporter => {
+                        let typed = s.edit.take().unwrap_or_default();
+                        return sheet(forms::transporter_sheet(&typed));
+                    }
                     _ => return Err("This list is fixed, so nothing can be added to it".into()),
                 };
                 let typed = s.edit.clone().unwrap_or_default();
@@ -1917,6 +2330,7 @@ impl App {
             Key::F8 if s.id > 0 => match s.what {
                 What::Voucher(_) => Ok(vec![Cmd::Ask(ask("Delete ?", "Delete this voucher ? This cannot be undone.", Do::DeleteVoucher(s.id), false))]),
                 What::Master(m) => Ok(vec![Cmd::Ask(ask("Delete ?", "Delete this master ? This cannot be undone.", Do::DeleteMaster(m, s.id), false))]),
+                What::User => Ok(vec![Cmd::Ask(ask("Delete ?", format!("Delete the user {} ?", s.text("name")), Do::DeleteUser(s.id), false))]),
                 _ => Ok(vec![]),
             },
             Key::F9 if s.edit.is_none() => {
@@ -2062,6 +2476,7 @@ impl App {
         c.grids.iter_mut().flat_map(|g| &mut g.rows).for_each(|r| r.serials.clear());
         c.adj.clear();
         c.refs.clear();
+        tds::strip(&mut c);
         c.openings.clear();
         c.cheques.clear();
         c.title = s.title.clone();
@@ -2132,9 +2547,13 @@ impl App {
                     forms::clear_toggle(s);
                     forms::backup_toggle(s);
                     forms::logo_toggle(s);
+                    forms::counter_toggle(s);
                     forms::level_toggle(s);
                     forms::batch_toggle(s);
                     forms::history_toggle(s);
+                    if let Err(e) = forms::tds_changed(self.db.as_ref(), s) {
+                        return vec![Cmd::Msg(e)];
+                    }
                 }
             }
             (None, _) => {
@@ -2195,6 +2614,7 @@ impl App {
                 t.table.rows.remove(t.sel);
                 t.sel = t.sel.min(t.table.rows.len().saturating_sub(1));
                 self.msg = "Row hidden. Press R to show everything again. Totals still include hidden rows".into();
+                self.good.clone_from(&self.msg);
             }
             Key::N if t.view == View::Companies => return Ok(vec![Cmd::Push(Screen::Sheet(Box::new(forms::company_sheet(None, self.today))))]),
             Key::B if t.view == View::Companies => {
@@ -2210,6 +2630,7 @@ impl App {
             Key::R => {
                 self.refresh();
                 self.msg = "Refreshed".into();
+                self.good.clone_from(&self.msg);
             }
             Key::E if !matches!(t.view, View::Companies | View::Backups) => {
                 let (name, csv) = (t.table.title.clone(), t.table.csv());
@@ -2277,6 +2698,7 @@ impl App {
                 f.analysis.batch.drill = true;
                 Ok(vec![Cmd::Push(Screen::Tab(Box::new(self.load_tab(t.view, f)?)))])
             }
+            Link::Pending(id, recv) => drill(if recv { Report::FifoReceivable } else { Report::FifoPayable }, id, 0),
             Link::Bills(id) => {
                 let mut f = Filter { account: id, ..t.filter.clone() };
                 f.analysis.ageing.detail = true;
@@ -2417,29 +2839,42 @@ impl App {
         }
         self.bars(ctx);
         let mut cmds = vec![];
-        let shown = self.menu_open;
-        let page = ctx.available_rect();
-        let fill = self.stack.iter().rfind(|s| !matches!(s, Screen::Sheet(x) if x.overlay())).map_or(Color32::from_rgb(236, 238, 243), tint);
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill).inner_margin(6.0)).show(ctx, |ui| self.draw_main(ui, &mut cmds));
-        if shown {
-            let outside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| page.contains(p) && p.x > page.left() + MENU_W));
-            if outside && self.dlg.is_none() && !self.stack.is_empty() {
-                self.menu_open = false;
-            }
+        let width = ctx.screen_rect().width();
+        let fixed = width >= FIXED_FROM;
+        let side = if width >= 1340.0 { MENU_W } else if fixed { 260.0 } else { 0.0 };
+        if fixed {
+            egui::SidePanel::left("menu").exact_width(side).resizable(false).show_separator_line(false).frame(egui::Frame::NONE.fill(PANEL).inner_margin(8.0)).show(ctx, |ui| {
+                let r = ui.max_rect().expand(8.0);
+                ui.painter().with_clip_rect(r).vline(r.right() - 0.5, r.y_range(), (1.0, LINE));
+                self.draw_menu(ui, &mut cmds);
+            });
         }
-        if shown && self.menu_open {
-            egui::Area::new("menu".into()).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
+        let page = ctx.available_rect();
+        let open = self.menu_open;
+        let over = if fixed { 0.0 } else { MENU_W };
+        let beside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| page.contains(p) && p.x > page.left() + over));
+        if beside && fixed && self.dlg.is_none() && !self.stack.is_empty() {
+            self.menu_open = false;
+        }
+        let fill = self.stack.iter().rfind(|s| !matches!(s, Screen::Sheet(x) if x.overlay())).map_or(Color32::from_rgb(236, 238, 243), tint);
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill).inner_margin(if fixed { 12.0 } else { 6.0 })).show(ctx, |ui| self.draw_main(ui, &mut cmds));
+        if !fixed && open && beside && self.dlg.is_none() && !self.stack.is_empty() {
+            self.menu_open = false;
+        }
+        if !fixed && open && self.menu_open {
+            egui::Area::new("float".into()).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
                 let r = Rect::from_min_size(page.min, egui::vec2(MENU_W, page.height()));
                 ui.allocate_rect(r, Sense::click_and_drag());
                 for n in 1..8 {
                     ui.painter().vline(r.right() + n as f32, r.y_range(), (1.0, Color32::from_black_alpha(40 - 5 * n)));
                 }
-                ui.painter().rect_filled(r, 0.0, Color32::from_rgb(250, 251, 253));
+                ui.painter().rect_filled(r, 0.0, PANEL);
                 let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
                 inside.set_clip_rect(r);
                 self.draw_menu(&mut inside, &mut cmds);
             });
         }
+        self.draw_toast(ctx, page);
         self.draw_wrong(ctx);
         self.draw_dialog(ctx);
         self.run(cmds);
@@ -2463,19 +2898,19 @@ impl App {
     fn bars(&mut self, ctx: &egui::Context) {
         let white = |s: &str| RichText::new(s).color(Color32::WHITE).size(13.0);
         let mut press = None;
-        egui::TopBottomPanel::top("top").exact_height(38.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(4.0)).show(ctx, |ui| {
-            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+        egui::TopBottomPanel::top("top").exact_height(46.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(4.0)).show(ctx, |ui| {
+            ui.spacing_mut().button_padding = egui::vec2(16.0, 8.0);
             ui.horizontal_centered(|ui| {
-                let r = ui.add_sized([88.0, 30.0], egui::Button::new(white("      Menu")).fill(if self.menu_open { TITLE } else { BAR }).stroke((1.0, Color32::WHITE)));
+                let r = ui.add_sized([104.0, 36.0], egui::Button::new(white("      Menu")).fill(if self.menu_open { TITLE } else { BAR }).stroke((1.0, Color32::WHITE)));
                 sheet::hover(ui, &r);
-                icons::draw(ui, Rect::from_min_size(r.rect.min + egui::vec2(8.0, 6.0), egui::vec2(18.0, 18.0)), icons::BARS, Color32::WHITE);
+                icons::draw(ui, Rect::from_min_size(r.rect.min + egui::vec2(12.0, 9.0), egui::vec2(18.0, 18.0)), icons::BARS, Color32::WHITE);
                 if r.on_hover_text("Open or hide the menu (Ctrl + Alt + M)").clicked() && self.dlg.is_none() {
                     self.toggle_menu();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let keys: &[(&str, Key)] = match self.stack.last() {
                         _ if self.menu_open => &[],
-                        Some(Screen::Sheet(s)) if s.id > 0 && s.cancelled => &[("List - F5", Key::F5), ("Next - PgDn", Key::PageDown), ("Previous - PgUp", Key::PageUp), ("Activate - [X]", Key::X)],
+                        Some(Screen::Sheet(s)) if s.id > 0 && s.cancelled => &[("List - F5", Key::F5), ("Print - Alt+P", Key::P), ("Next - PgDn", Key::PageDown), ("Previous - PgUp", Key::PageUp), ("Activate - [X]", Key::X)],
                         Some(Screen::Sheet(s)) if s.id > 0 && matches!(s.what, What::Voucher(_)) => &[("List - F5", Key::F5), ("Print - Alt+P", Key::P), ("Next - PgDn", Key::PageDown), ("Previous - PgUp", Key::PageUp), ("Cancel - [X]", Key::X)],
                         Some(Screen::Sheet(s)) if matches!(s.what, What::Voucher(_) | What::Master(_)) => &[("List - F5", Key::F5)],
                         Some(Screen::Sheet(s)) if matches!(s.what, What::Import(_)) => &[("Sample Sheet - F5", Key::F5), ("Choose File - F4", Key::F4)],
@@ -2506,7 +2941,7 @@ impl App {
             ui.horizontal(|ui| match &c {
                 Some(c) => {
                     ui.strong(&c.name);
-                    for t in [format!("F.Y. : {}", money::fy_label(self.vdate)), format!("State : {}", state_name(&c.state)), format!("GSTIN : {}", if c.gstin.is_empty() { "-" } else { &c.gstin }), self.today.format("%A %d-%m-%Y").to_string()] {
+                    for t in [format!("F.Y. : {}", money::fy_label(self.vdate)), format!("State : {}", state_name(&c.state)), format!("User : {}", self.user.as_ref().map_or("NA", |u| &u.name)), format!("GSTIN : {}", if c.gstin.is_empty() { "-" } else { &c.gstin }), self.today.format("%A %d-%m-%Y").to_string()] {
                         ui.separator();
                         ui.label(t);
                     }
@@ -2527,6 +2962,7 @@ impl App {
                 },
                 What::Master(_) if s.id > 0 => "[ Esc - Quit ]  [ F2 - Done ]  [ F3 - New Master ]  [ F8 - Delete ]",
                 What::Master(_) => "[ Esc - Quit ]  [ F2 - Done ]  [ F3 - New Master ]",
+                What::User if s.id > 0 => "[ Esc - Quit ]  [ F2 - Done ]  [ F8 - Delete ]",
                 What::InvoiceSetup => "[ Esc - Quit ]  [ F4 - Choose Logo ]  [ F2 - Done ]  [ Logo size 0 - 0.8 inch high ]",
                 What::BackupSetup => "[ Esc - Quit ]  [ F4 - Choose Folder ]  [ F7 - Same for Days Below ]  [ F2 - Done ]",
                 What::Import(_) => "[ Esc - Quit ]  [ F4 - Choose File ]  [ F5 - Sample Sheet ]  [ F2 - Check the File ]",
@@ -2542,13 +2978,13 @@ impl App {
             _ => "[ Esc - Quit ]",
         };
         let asking = self.dlg.is_some();
-        egui::TopBottomPanel::bottom("keys").exact_height(30.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(3.0)).show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("keys").exact_height(40.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(3.0)).show(ctx, |ui| {
             let list: Vec<&str> = hint.split(['[', ']']).map(str::trim).filter(|t| !t.is_empty()).collect();
-            let width = |ui: &Ui, size: f32| list.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(size), INK).size().x + 18.0).sum::<f32>();
+            let width = |ui: &Ui, size: f32| list.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(size), INK).size().x + 30.0).sum::<f32>();
             let size = [13.0, 12.0, 11.0].into_iter().find(|s| width(ui, *s) <= ui.available_width()).unwrap_or(10.0);
             let left = ((ui.available_width() - width(ui, size)) / 2.0).max(0.0);
-            ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().button_padding = egui::vec2(12.0, 7.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
             ui.horizontal_centered(|ui| {
                 ui.add_space(left);
                 for t in &list {
@@ -2565,9 +3001,6 @@ impl App {
                     }
                 }
             });
-        });
-        egui::TopBottomPanel::bottom("msg").frame(egui::Frame::NONE.fill(if self.msg.is_empty() { Color32::from_rgb(244, 245, 248) } else { Color32::from_rgb(255, 244, 200) }).inner_margin(3.0)).show(ctx, |ui| {
-            ui.label(RichText::new(if self.msg.is_empty() { " " } else { &self.msg }).color(INK));
         });
         if asking {
             return;
@@ -2591,33 +3024,41 @@ impl App {
         let (free, mut to) = (self.dlg.is_none(), None);
         for (i, (title, _)) in menu::SECTIONS.iter().enumerate() {
             if menu_head(ui, title, i == self.section) && free {
-                to = Some(i);
+                (to, self.menu_open) = (Some(i), true);
             }
             if i != self.section {
                 continue;
             }
-            let h = (ui.available_height() - (n - i) as f32 * 36.0).max(96.0);
+            let h = (ui.available_height() - (n - i) as f32 * (HEAD + ui.spacing().item_spacing.y)).max(96.0);
             egui::ScrollArea::vertical().id_salt(("tree", i)).max_height(h).min_scrolled_height(h).auto_shrink([false, false]).show(ui, |ui| {
                 if vis.is_empty() {
                     ui.label("Nothing here yet.");
                 }
                 for v in &vis {
                     let node = &self.nodes[i][*v];
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if node.name.is_empty() { 9.0 } else { 25.0 }), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if node.name.is_empty() { 11.0 } else { 30.0 }), Sense::click());
+                    let cut = r.top() < ui.clip_rect().top() - 3.5 || r.bottom() > ui.clip_rect().bottom() + 3.5;
+                    if cut {
+                        if *v == self.cur && self.menu_moved {
+                            ui.scroll_to_rect(r, None);
+                        }
+                        continue;
+                    }
                     if node.name.is_empty() {
                         ui.painter().hline(r.shrink(6.0).x_range(), r.center().y, (1.0, LINE));
                         continue;
                     }
                     let cur = *v == self.cur;
-                    let x = 18.0 * node.depth as f32;
+                    let x = 4.0 + 18.0 * node.depth as f32;
                     if cur {
-                        ui.painter().rect_filled(r, 4.0, ACTIVE);
+                        ui.painter().rect_filled(r, 6.0, if self.menu_open { ACTIVE } else { Color32::from_rgb(220, 236, 234) });
                         if self.menu_moved {
                             ui.scroll_to_rect(r, None);
                         }
                     }
-                    let c = if cur { Color32::WHITE } else if node.act == Some(Act::Planned) { PLANNED } else { INK };
-                    let tone = if cur { Color32::WHITE } else if node.act == Some(Act::Planned) { PLANNED } else { TITLE };
+                    let lit = cur && self.menu_open;
+                    let c = if lit { Color32::WHITE } else if node.act == Some(Act::Planned) { PLANNED } else { INK };
+                    let tone = if lit { Color32::WHITE } else if node.act == Some(Act::Planned) { PLANNED } else { TITLE };
                     icons::draw(ui, Rect::from_center_size(r.left_center() + egui::vec2(x + 15.0, 0.0), egui::vec2(16.0, 16.0)), icons::of(&node.name), tone);
                     if node.act.is_none() {
                         let mark = if self.expanded.contains(&(i, *v)) { icons::OPENED } else { icons::CLOSED };
@@ -2629,7 +3070,7 @@ impl App {
                     }
                     if resp.clicked() && free {
                         cmds.push(Cmd::Msg(String::new()));
-                        self.cur = *v;
+                        (self.cur, self.menu_open) = (*v, true);
                         let mut c = self.menu_enter(*v);
                         cmds.append(&mut c);
                     }
@@ -2651,10 +3092,28 @@ impl App {
         let covered = self.menu_open || self.dlg.is_some();
         let base = self.stack.iter().rposition(|s| !matches!(s, Screen::Sheet(x) if x.overlay())).or((!self.stack.is_empty()).then_some(0));
         let Some(base) = base else {
+            let company = self.db.is_some();
             ui.vertical_centered(|ui| {
-                ui.add_space(area.height() * 0.3);
+                ui.add_space(area.height() * 0.16);
                 ui.label(RichText::new("Bookish").size(34.0).color(BAR).strong());
                 ui.label(RichText::new("Pick an entry from the menu, or press F1 for the shortcut keys").size(15.0));
+                if !company {
+                    return;
+                }
+                ui.add_space(28.0);
+                let daily = [("Add Sales", "Alt + F8", VType::Sales), ("Add Purchase", "Alt + F9", VType::Purchase), ("Add Payment", "Alt + F5", VType::Payment), ("Add Receipt", "Alt + F6", VType::Receipt), ("Add Journal", "Alt + F7", VType::Journal)];
+                for (name, key, v) in daily {
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(340.0, 44.0), Sense::click());
+                    ui.painter().rect(r, 8.0, Color32::WHITE, (1.0, LINE), egui::StrokeKind::Inside);
+                    ui.painter().text(r.left_center() + egui::vec2(18.0, 0.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(15.0), INK);
+                    ui.painter().text(r.right_center() - egui::vec2(18.0, 0.0), egui::Align2::RIGHT_CENTER, key, FontId::proportional(13.0), TITLE);
+                    sheet::hover(ui, &resp);
+                    if resp.clicked() && self.dlg.is_none() {
+                        self.menu_open = false;
+                        cmds.push(Cmd::Act(Act::Voucher(v, Op::Add)));
+                    }
+                    ui.add_space(4.0);
+                }
             });
             return;
         };
@@ -2679,9 +3138,9 @@ impl App {
                     let wide = s.grids.iter().map(|g| g.width() + 20.0).fold(530.0, f32::max);
                     let tall = s.head.iter().filter(|f| !f.off).map(|f| f.at.1 + 30.0 + ROW + 48.0).fold(200.0, f32::max);
                     let fields = s.head.iter().filter(|f| !f.off).map(|f| f.at.0 + f.at.2 + f.at.3 + 14.0).fold(440.0, f32::max);
-                    let size = egui::vec2(if s.grids.is_empty() { fields } else { wide }, if s.grids.is_empty() { tall } else { 330.0 });
+                    let size = egui::vec2(if s.grids.is_empty() { fields } else { wide }, if s.what == What::Deposit { 490.0 } else if s.grids.is_empty() { tall } else { 330.0 });
                     let r = Rect::from_center_size(area.center(), size);
-                    ui.painter().rect(r, 2.0, Color32::from_rgb(255, 238, 224), (2.0, TITLE), egui::StrokeKind::Outside);
+                    ui.painter().rect(r, 2.0, Color32::from_rgb(232, 245, 243), (2.0, TITLE), egui::StrokeKind::Outside);
                     let bar = Rect::from_min_size(r.min, egui::vec2(r.width(), 24.0));
                     ui.painter().rect_filled(bar, 0.0, TITLE);
                     sheet::text(ui, bar, &s.title, Color32::WHITE, true, false, Sense::hover());
@@ -2716,6 +3175,12 @@ impl App {
                     if s.what == What::SerialGen {
                         names = [("Ok", Key::F2), ("Quit", Key::Escape)];
                     }
+                    if s.what == What::TdsCalc {
+                        names = [("Post", Key::F2), ("Cancel", Key::Escape)];
+                    }
+                    if s.what == What::Deposit {
+                        names = [("OK (F2)", Key::F2), ("Quit", Key::Escape)];
+                    }
                     if s.what == What::Batch {
                         names = [("Ok", Key::F2), ("Quit", Key::Escape)];
                         hint = true;
@@ -2746,7 +3211,12 @@ impl App {
                     }
                 }
                 Screen::Sheet(s) => {
-                    let mid = Rect::from_center_size(egui::pos2(area.left() + 400.0, area.top() + 10.0), egui::vec2(290.0, 22.0));
+                    let shown = s.head.iter().filter(|f| !f.off);
+                    let across = s.grids.is_empty().then(|| {
+                        let (left, right) = shown.fold((f32::MAX, 0.0f32), |(a, b), f| (a.min(f.at.0), b.max(f.at.0 + f.at.2 + f.at.3)));
+                        area.left() + (left.min(right) + right) / 2.0
+                    });
+                    let mid = Rect::from_center_size(egui::pos2(across.unwrap_or(area.left() + 400.0).max(area.left() + 145.0), area.top() + 10.0), egui::vec2(290.0, 22.0));
                     ui.painter().rect_filled(mid, 2.0, TITLE);
                     ui.painter().text(mid.center(), egui::Align2::CENTER_CENTER, &s.title, FontId::proportional(14.0), Color32::WHITE);
                     let o = area.min + egui::vec2(0.0, 28.0);
@@ -2781,11 +3251,17 @@ impl App {
                     let mut x = o.x + 550.0;
                     let mut pressed = None;
                     let mut btns = vec![("Save (F2)", Key::F2), ("Quit (Esc)", Key::Escape)];
+                    if matches!(s.what, What::PdcList) {
+                        btns[0].0 = "Regularize (F2)";
+                    }
                     if matches!(s.what, What::Import(_)) {
                         btns[0].0 = "Check (F2)";
                     }
                     if matches!(s.what, What::Report(_)) {
                         btns[0].0 = "OK (F2)";
+                    }
+                    if let Some(c) = across {
+                        x = (c - (btns.len() as f32 * 120.0 - 8.0) / 2.0).max(o.x);
                     }
                     for (n, k) in btns {
                         if put_button(ui, Rect::from_min_size(egui::pos2(x, o.y + bottom), egui::vec2(112.0, 32.0)), n) && live {
@@ -2952,6 +3428,12 @@ impl App {
         if let Some(c) = forms::critical_sheet(s) {
             return Ok(vec![Cmd::Push(Screen::Sheet(Box::new(c)))]);
         }
+        if forms::tds_button(s) {
+            return Ok(vec![Cmd::Ask(ask("TDS/TCS", "Create Default TDS Categories ?", Do::TdsDefaults, true))]);
+        }
+        if matches!((&s.what, s.pos), (What::Transport, Pos::Head(i)) if s.head[i].key == "add") {
+            return Ok(vec![Cmd::Push(Screen::Sheet(Box::new(forms::transporter_sheet(""))))]);
+        }
         match s.kind() {
             K::Pick(_) => s.start(self.db.as_ref(), String::new())?,
             K::YesNo if again => {
@@ -2969,6 +3451,30 @@ impl App {
             _ => {}
         }
         Ok(vec![])
+    }
+
+    fn draw_toast(&mut self, ctx: &egui::Context, page: Rect) {
+        let now = ctx.input(|i| i.time);
+        if self.msg != self.toast.0 {
+            self.toast = (self.msg.clone(), now);
+        }
+        let popped = self.msg == self.wrong && !self.menu_open && self.dlg.is_none() && matches!(self.stack.last(), Some(Screen::Sheet(_))) && ctx.data(|d| d.get_temp::<Rect>(egui::Id::new("active field"))).is_some();
+        let good = self.msg == self.good;
+        let left = 4.0 - (now - self.toast.1);
+        if self.msg.is_empty() || popped || good && left <= 0.0 {
+            return;
+        }
+        if good {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        let (edge, fill) = if good { (TITLE, Color32::from_rgb(232, 245, 243)) } else { (WRONG, Color32::from_rgb(255, 238, 235)) };
+        let at = if good { egui::pos2(page.center().x, page.bottom() - 48.0) } else if self.dlg.is_some() { egui::pos2(page.center().x, page.top() + 60.0) } else { page.center() };
+        egui::Area::new("toast".into()).order(egui::Order::Tooltip).fixed_pos(at).pivot(egui::Align2::CENTER_CENTER).interactable(false).constrain(true).show(ctx, |ui| {
+            egui::Frame::NONE.fill(fill).stroke((2.0, edge)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(24, 16)).show(ui, |ui| {
+                ui.set_max_width(460.0);
+                ui.add(egui::Label::new(RichText::new(&self.msg).size(15.0).color(INK)).halign(egui::Align::Center));
+            });
+        });
     }
 
     fn draw_wrong(&self, ctx: &egui::Context) {
@@ -2991,7 +3497,7 @@ impl App {
         let Some(d) = &self.dlg else { return };
         let mut hit = None;
         egui::Area::new("dialog".into()).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            egui::Frame::NONE.fill(Color32::from_rgb(255, 238, 224)).stroke((2.0, TITLE)).show(ui, |ui| {
+            egui::Frame::NONE.fill(Color32::from_rgb(232, 245, 243)).stroke((2.0, TITLE)).show(ui, |ui| {
                 ui.set_width(380.0);
                 egui::Frame::NONE.fill(TITLE).inner_margin(5.0).show(ui, |ui| {
                     ui.set_width(370.0);
@@ -3024,7 +3530,7 @@ impl App {
 }
 
 fn menu_head(ui: &mut Ui, title: &str, open: bool) -> bool {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEAD), Sense::click());
     let c = if open { Color32::WHITE } else { INK };
     ui.painter().rect_filled(r, 4.0, if open { TITLE } else { Color32::from_rgb(230, 234, 241) });
     icons::draw(ui, Rect::from_center_size(r.left_center() + egui::vec2(18.0, 0.0), egui::vec2(18.0, 18.0)), icons::of(title), c);
@@ -3097,8 +3603,10 @@ fn draw_tab(ui: &mut Ui, t: &mut Tab, on: bool) -> Option<bool> {
     let mid = Rect::from_center_size(egui::pos2(area.center().x, area.top() + 11.0), egui::vec2(420.0, 22.0));
     ui.painter().rect_filled(mid, 2.0, TITLE);
     ui.painter().text(mid.center(), egui::Align2::CENTER_CENTER, &t.table.title, FontId::proportional(14.0), Color32::WHITE);
-    ui.painter().text(area.min + egui::vec2(6.0, 28.0), egui::Align2::LEFT_TOP, &t.table.period, FontId::proportional(13.0), INK);
-    let body = Rect::from_min_max(area.min + egui::vec2(4.0, 48.0), area.max - egui::vec2(4.0, 4.0));
+    ui.painter().text(area.min + egui::vec2((area.width() - area.width().min(WIDEST_TABLE)) / 2.0 + 6.0, 28.0), egui::Align2::LEFT_TOP, &t.table.period, FontId::proportional(13.0), INK);
+    let wide_as = area.width().min(WIDEST_TABLE);
+    let side = (area.width() - wide_as) / 2.0;
+    let body = Rect::from_min_max(area.min + egui::vec2(side + 4.0, 48.0), egui::pos2(area.left() + side + wide_as - 4.0, area.bottom() - 4.0));
     let nums = t.table.columns.iter().filter(|c| c.1).count() as f32;
     let texts = t.table.columns.len() as f32 - nums;
     let total = body.width() - 14.0;
@@ -3163,7 +3671,7 @@ fn draw_tab(ui: &mut Ui, t: &mut Tab, on: bool) -> Option<bool> {
             if cur {
                 ui.painter().rect_filled(r, 0.0, HILITE);
             } else if on && ui.rect_contains_pointer(r) {
-                ui.painter().rect_filled(r, 0.0, Color32::from_rgb(252, 238, 226));
+                ui.painter().rect_filled(r, 0.0, Color32::from_rgb(228, 242, 240));
             }
             ui.painter().hline(r.x_range(), r.bottom(), (1.0, Color32::from_rgb(232, 234, 238)));
             let mut x = r.left();
