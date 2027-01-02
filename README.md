@@ -38,6 +38,7 @@ Ledgers, trial balance, balance sheet, outstanding, ageing, stock and GST report
 
 **Billing**
 - GST sales, purchase and return bills, quotations, orders and challans.
+- Local, central, export, SEZ, import and reverse charge bill types.
 - Counter billing: the party is filled in and each item goes in at quantity 1.
 - Printed bills with your logo, a QR code and transport details.
 
