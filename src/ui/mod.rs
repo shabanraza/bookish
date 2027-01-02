@@ -128,6 +128,7 @@ pub enum Cmd {
     Push(Screen),
     Ask(Dialog),
     Msg(String),
+    Note(String),
     Price(i64, i64),
     Due(Option<NaiveDate>, String, Option<NaiveDate>, Vec<(i64, i64)>),
     Openings(Vec<BillRef>),
@@ -578,7 +579,7 @@ impl App {
             Act::Keys => Ok(vec![Cmd::Push(Screen::Keys)]),
             Act::Backup => {
                 let m = Plan::load(&self.dir).make(self.db()?, &self.dir, backup::today())?;
-                Ok(vec![Cmd::Msg(format!("Backup saved and checked: {}{}", m.path.display(), m.problem.map_or(String::new(), |p| format!(". {p}"))))])
+                Ok(vec![Cmd::Note(format!("Backup saved and checked: {}{}", m.path.display(), m.problem.map_or(String::new(), |p| format!(". {p}"))))])
             }
             Act::Alarms => sheet(forms::alarms_sheet(self.db()?)),
             Act::Pdc => sheet(pdc::ask_sheet(self.db()?)?),
@@ -679,6 +680,10 @@ impl App {
             }
             Cmd::Ask(d) => self.dlg = Some(d),
             Cmd::Msg(m) => self.msg = m,
+            Cmd::Note(m) => {
+                self.good.clone_from(&m);
+                self.msg = m;
+            }
             Cmd::Act(a) => {
                 let v = self.act(a)?;
                 self.run(v);
@@ -1752,6 +1757,7 @@ impl App {
         self.menu_open = self.stack.is_empty() && self.menu_kept;
         self.refresh();
         self.msg = done;
+        self.good.clone_from(&self.msg);
         Ok(())
     }
 
@@ -2239,7 +2245,7 @@ impl App {
                 if let Some(p) = pick::file("Choose the file to import", "Excel and CSV files\0*.xlsx;*.xlsm;*.xls;*.csv") {
                     s.edit = None;
                     s.set("file", 0, p.to_string_lossy());
-                    return Ok(vec![Cmd::Msg("File chosen. Press F2 to check it".into())]);
+                    return Ok(vec![Cmd::Note("File chosen. Press F2 to check it".into())]);
                 }
                 Ok(vec![])
             }
@@ -2268,7 +2274,7 @@ impl App {
                         s.set(d, 0, &*t);
                     }
                     s.dirty = true;
-                    return Ok(vec![Cmd::Msg("Copied to the days below".into())]);
+                    return Ok(vec![Cmd::Note("Copied to the days below".into())]);
                 }
                 if let Some(p) = if self.quiet { None } else { pick::folder() } {
                     s.edit = None;
@@ -2280,7 +2286,7 @@ impl App {
             Key::F5 if matches!(s.what, What::Import(_)) => {
                 let kind = forms::import_kind(s);
                 self.write_open("Exports", &format!("Sample {}", kind.title()), "xlsx", kind.sample()?)?;
-                Ok(vec![Cmd::Msg(format!("{}. Fill it in, save it, then press F4 to choose it", self.msg))])
+                Ok(vec![Cmd::Note(format!("{}. Fill it in, save it, then press F4 to choose it", self.msg))])
             }
             Key::F4 => {
                 if !matches!(s.pos, Pos::Head(i) if s.head[i].key == "narr") {
@@ -2294,7 +2300,7 @@ impl App {
                 let i = list.iter().position(|n| n.1 == typed).map_or(0, |i| (i + 1) % list.len());
                 s.put(0, list[i].1.clone());
                 s.dirty = true;
-                Ok(vec![Cmd::Msg("F4 again shows the next narration".into())])
+                Ok(vec![Cmd::Note("F4 again shows the next narration".into())])
             }
             Key::F5 => match s.what {
                 What::Voucher(v) => Ok(vec![Cmd::Act(Act::Voucher(v, Op::List))]),
@@ -2393,7 +2399,7 @@ impl App {
             }
             Key::F12 => {
                 self.clip = Some(s.clone());
-                Ok(vec![Cmd::Msg("Copied. Alt + F12 pastes it into a new entry of the same type".into())])
+                Ok(vec![Cmd::Note("Copied. Alt + F12 pastes it into a new entry of the same type".into())])
             }
             Key::PageUp | Key::PageDown => {
                 let What::Voucher(v) = s.what else { return Ok(vec![]) };
@@ -2672,7 +2678,7 @@ impl App {
             if let Some(Screen::Tab(t)) = self.stack.last_mut() {
                 (t.sel, t.moved) = (t.paths.iter().position(|x| *x == to).unwrap_or(0), true);
             }
-            return Ok(vec![Cmd::Msg(format!("The backup was restored as a separate company file: {}", to.display()))]);
+            return Ok(vec![Cmd::Note(format!("The backup was restored as a separate company file: {}", to.display()))]);
         }
         let Some(r) = t.table.rows.get(t.sel) else { return Ok(vec![]) };
         let link = if t.right && r.link2 != Link::None || r.link == Link::None { r.link2 } else { r.link };

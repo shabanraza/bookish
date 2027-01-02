@@ -6707,3 +6707,12 @@ fn an_error_at_a_field_has_a_cross_too() {
     d.tap("\u{d7}");
     assert!(d.app.msg.is_empty(), "{}", d.app.msg);
 }
+
+#[test]
+fn a_notice_that_something_was_copied_is_not_shown_as_a_problem() {
+    let mut d = journal_on(egui::vec2(1366.0, 768.0));
+    d.press(Key::F12, Modifiers::NONE);
+    d.wait(1);
+    assert!(d.app.msg.starts_with("Copied"), "{}", d.app.msg);
+    assert!(d.sees("Done") && !d.sees("Please check"));
+}
