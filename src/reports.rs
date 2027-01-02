@@ -1813,18 +1813,19 @@ fn gstr3b(db: &Db, f: &Filter) -> Res<Table> {
         db,
         &format!("SELECT v.vtype IN('sales','sales_return') AS sale,v.party_id,v.place,v.interstate,i.tax>0 AS taxed,
             CASE WHEN v.stype LIKE '%-Exempt' OR v.stype LIKE '%-Nil Rated' OR c.kind IN('exempt','nil') THEN 1 ELSE 0 END AS free,CASE WHEN k.hsn LIKE '99%' THEN 1 WHEN k.hsn='' THEN 2 ELSE 0 END AS service,
-            sum(i.taxable*{SIGNED}),sum(i.igst*{SIGNED}),sum(i.cgst*{SIGNED}),sum(i.sgst*{SIGNED})
+            sum(i.taxable*{SIGNED}),sum(i.igst*{SIGNED}),sum(i.cgst*{SIGNED}),sum(i.sgst*{SIGNED}),
+            CASE WHEN v.stype LIKE 'SEZ-%' THEN 1 WHEN v.stype LIKE '%-RCM%' THEN 2 ELSE 0 END AS kind
           FROM voucher v JOIN voucher_item i ON i.voucher_id=v.id JOIN item k ON k.id=i.item_id LEFT JOIN tax_category c ON c.id=k.tax_category_id
-          WHERE v.vtype IN('sales','sales_return','purchase','purchase_return') AND v.date BETWEEN ?1 AND ?2 GROUP BY sale,v.party_id,v.place,v.interstate,taxed,free,service"),
+          WHERE v.vtype IN('sales','sales_return','purchase','purchase_return') AND v.date BETWEEN ?1 AND ?2 GROUP BY sale,v.party_id,v.place,v.interstate,taxed,free,service,kind"),
         params![money::iso(f.from), money::iso(f.to)],
-        11,
+        12,
     )?;
     let parties: BTreeMap<i64, (bool, bool)> =
         db.accounts()?.into_iter().map(|a| (a.id, (!a.gstin.is_empty(), a.extra.get("Type of Dealer").is_some_and(|d| d == "Composition")))).collect();
     let zero = [0i64; 4];
     let (mut taxable, mut export, mut free, mut unsorted) = (zero, zero, zero, zero);
     let (mut goods, mut services, mut other, mut refused, mut in_unsorted) = (zero, zero, zero, zero, zero);
-    let (mut goods_free, mut services_free, mut no_code) = (zero, zero, zero);
+    let (mut goods_free, mut services_free, mut no_code, mut reverse) = (zero, zero, zero, zero);
     let mut inward = [zero; 2];
     let mut far: [BTreeMap<String, [i64; 4]>; 2] = Default::default();
     for x in &r {
@@ -1835,7 +1836,9 @@ fn gstr3b(db: &Db, f: &Filter) -> Res<Table> {
         if num(&x[0]) == 0 && abroad && num(&x[6]) == 2 {
             plus(&mut no_code, v);
         }
-        let to = match (num(&x[0]) == 1, abroad, taxed) {
+        let sale = num(&x[0]) == 1;
+        let to = match (sale, abroad || (sale && num(&x[11]) == 1), taxed) {
+            _ if !sale && num(&x[11]) == 2 => &mut reverse,
             (true, true, _) => &mut export,
             (true, false, true) => {
                 if inter && (!registered || composition) {
@@ -1928,6 +1931,7 @@ fn gstr3b(db: &Db, f: &Filter) -> Res<Table> {
         ("Not included: 0% sales of items not marked Exempt or Nil Rated. Set the tax category, or add them to 3.1(e) if non-GST", unsorted),
         ("Not included: 0% purchases of items not marked Exempt or Nil Rated. Set the tax category, or add them to 5 if non-GST", in_unsorted),
         ("Not included: GST on purchases from suppliers without GSTIN or under composition. No ITC is allowed on it", refused),
+        ("Not included: reverse charge purchases. Work out the tax, add it to 3.1(d) and 4(A), and pay it in cash", reverse),
         ("Not included: goods imported without IGST on the bill. Add the IGST paid at customs to 4(A)(1)", goods_free),
         ("Not included: services imported without IGST on the bill. Work out the IGST, add it to 3.1(d) and 4(A)(2), and pay it in cash", services_free),
         ("Taken as imported goods because the item has no HSN/SAC. If it is a service, enter its code starting with 99", no_code),

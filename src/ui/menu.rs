@@ -89,8 +89,7 @@ Company
  Backup Data @x:backup
 Configuration
  Features / Options @x:options
- Voucher Series @m:series
- Voucher Configuration @x:vchsetup
+ Voucher Series Configuration @x:vchsetup
  Masters
  Hardware
  User Dash Board

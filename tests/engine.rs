@@ -233,12 +233,10 @@ fn sample_bill_matches_the_reference_figures() {
 }
 
 #[test]
-fn tax_type_must_match_the_party_state() {
+fn the_line_tax_must_match_the_tax_type() {
     let t = setup();
     let mut db = Db::open(&t.db.path).unwrap();
     let mut d = bill(&t, VType::Sales, day(2025, 6, 1), 1, 100);
-    d.stype = "Central-ItemWise".into();
-    assert!(save(&mut db, &d).unwrap_err().contains("Local"));
     d.stype = "Local-Exempt".into();
     assert!(save(&mut db, &d).unwrap_err().contains("does not match"));
     d.lines[0].tax = tax_rate(&d.stype, 1800);

@@ -77,7 +77,7 @@ Then press **N**, enter your company name, state and GSTIN, and press **F2**. Af
 <details>
 <summary><b>Switching features on</b></summary>
 
-To switch on counter billing: Administration, Configuration, Voucher Configuration. TDS, post-dated cheques, batches, serial numbers, price lists and alternate units are switched on in Features / Options. A cancelled bill can still be printed (Alt+P) with a large CANCELLED stamp. Transport details are asked after you save a sales bill; press F2 to leave them blank.
+On MultiRate and single-rate bills, press Apply Tax (F4) to add the CGST and SGST (or IGST) lines; saving without them asks first. ItemWise bills keep the tax on each item line. To switch on counter billing: Administration, Configuration, Voucher Series Configuration, then Sales, Main, Voucher Configuration. TDS, post-dated cheques, batches, serial numbers, price lists and alternate units are switched on in Features / Options. A cancelled bill can still be printed (Alt+P) with a large CANCELLED stamp. Transport details are asked after you save a sales bill; press F2 to leave them blank.
 
 </details>
 

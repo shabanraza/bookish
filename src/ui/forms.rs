@@ -46,7 +46,7 @@ pub fn voucher_sheet(db: &Db, v: VType, date: NaiveDate) -> Res<Sheet> {
     match v.kind() {
         Kind::Invoice | Kind::Document => {
             let sale = v.is_sale();
-            head.push(Fld::new("stype", if sale { "Sale Type" } else { "Purc. Type" }, K::Pick(Src::TaxType)).pick(14, "Local-ItemWise").at(524.0, 0.0, 74.0, 190.0));
+            head.push(Fld::new("stype", if sale { "Sale Type" } else { "Purc. Type" }, K::Pick(Src::TaxType(sale))).pick(14, "Local-ItemWise").at(524.0, 0.0, 74.0, 190.0));
             head.push(Fld::new("party", "Party", K::Pick(Src::Party)).at(8.0, 24.0, 74.0, 380.0));
             grids.push(item_grid("", 94.0, 9));
             grids.push(Grid::new("", (308.0, 332.0), 5, vec![("Bill Sundry", 240.0, K::Pick(Src::Sundry)), ("@", 70.0, K::Pct), ("Amount (Rs.)", 110.0, K::Money)]));
@@ -111,6 +111,7 @@ fn q(t: &str) -> i64 {
 
 pub fn counter_start(db: &Db, s: &mut Sheet, today: NaiveDate) -> Res<()> {
     let Some(party) = db.counter(s.pick_id("series")) else { return Ok(()) };
+    s.taxed = true;
     s.set("date", 0, money::show_date(today));
     let at = |s: &Sheet, key: &str| s.head.iter().position(|f| f.key == key).map(Pos::Head);
     if let (Some(a), Some(p)) = (db.accounts()?.into_iter().find(|a| a.id == party), at(s, "party")) {
@@ -148,7 +149,7 @@ fn item_lines(s: &Sheet, v: VType) -> Vec<voucher::Line> {
         qty: if g == 1 { -q(&r.c[1].t) } else { q(&r.c[1].t) },
         rate: r.rate,
         disc: r.disc,
-        tax: if v.has_party() { voucher::tax_rate(s.text("stype"), r.item_tax) } else { 0 },
+        tax: if v.has_party() && (s.taxed || !manual_tax(v, s.text("stype"))) { voucher::tax_rate(s.text("stype"), r.item_tax) } else { 0 },
         alt: r.alt,
     }).collect()
 }
@@ -313,15 +314,51 @@ pub fn not_allowed(db: &Db, s: &Sheet) -> Res<()> {
     }
 }
 
-pub fn counter_sheet(db: &Db) -> Res<Sheet> {
-    let head = vec![
-        Fld::new("series", "Voucher Series", K::Pick(Src::Series(VType::Sales))).pick(0, "Main").at(10.0, 28.0, 300.0, 260.0),
-        Fld::new("transport", "Input Transport Details", K::YesNo).val("Y").at(10.0, 53.0, 300.0, 40.0),
-        Fld::new("pos", "Enable Advanced POS Data Entry", K::YesNo).val("N").at(10.0, 78.0, 300.0, 40.0),
-        Fld::new("posparty", "POS Default Party", K::Show).at(10.0, 103.0, 300.0, 260.0),
+pub fn counter_sheet(db: &Db, v: VType, series: i64, name: &str) -> Res<Sheet> {
+    let sales = v == VType::Sales;
+    let invoice = format!("Print {} Invoice After Saving", if v.is_sale() { "Sales" } else { "Purchase" });
+    let drive = format!("Save {} Invoice on Google Drive", if v.is_sale() { "Sales" } else { "Purchase" });
+    let real = |key: &'static str, label: &str, k: K, val: &str| if sales { Fld::new(key, label, k).val(val) } else { Fld::new(key, label, K::Show) };
+    let mut head = vec![
+        real("transport", "Input Transport Details", K::YesNo, "Y").at(450.0, 24.0, 300.0, 30.0),
+        real("pos", "Enable Advanced POS Data Entry", K::YesNo, "N").at(450.0, 497.0, 300.0, 30.0),
+        Fld::new("posparty", "POS Default Party", K::Show).at(450.0, 521.0, 300.0, 170.0),
     ];
-    let mut s = Sheet::new(What::Counter, "Voucher Configuration (Sales)", head, vec![]);
-    counter_load(db, &mut s)?;
+    let left: [(&str, &str, f32); 23] = [
+        ("No. Of Optional Fields", "", 24.0), ("Add. Field With Item", "", 44.0), ("Name", "", 64.0),
+        ("Item-wise Description", "", 91.0), ("Item-wise Discount", "Y", 111.0), ("Specify Discount Structure", "Simple Discount % of Amount", 131.0),
+        ("Item-wise Markup", "", 151.0), ("Specify Markup Structure", "", 171.0), ("Separate Billing/Shipping Details", "", 193.0), ("Specify Key Field", "", 213.0),
+        ("Input Item MRP", "", 235.0), ("Skip Item Quantity/Unit/Price", "N", 255.0), ("Items Sorting While Saving", "", 275.0), ("Set Default Date in Voucher as", "Last Vch. Date", 295.0),
+        ("Enable Packing Details", "", 315.0), ("Package Weight Unit", "", 335.0), ("Zero Value Validation", "", 377.0),
+        ("Filter value for Party dropdown", "", 404.0), ("Filter value for Item dropdown", "", 424.0),
+        ("Prompt to 'Copy Voucher' after Saving", "", 477.0), ("Specify Target VchType", "", 497.0), ("Specify Series for Target VchType", "", 517.0),
+        ("Grey settings are not available yet", "", 553.0),
+    ];
+    let right: [(&str, f32); 20] = [
+        ("Auto Round off Final Amt.", 46.0), ("Print Accounts Voucher After Saving", 66.0), ("Print Inventory Voucher After Saving", 86.0),
+        (&invoice, 106.0), ("Print Item Barcode After Saving", 126.0), ("Upload to BDEP After Saving", 146.0), ("Upload PDF to BDEP", 166.0),
+        ("Select Format to upload PDF", 186.0), (&drive, 206.0), ("Select Format to upload", 226.0), ("Send SMS After Saving", 246.0),
+        ("Send E-Mail After Saving", 266.0), ("Send Notification After Saving", 286.0), ("Enable Settlement Details", 332.0),
+        ("Prompt for Image Saving in Database", 352.0), ("Vch. Image Folder", 372.0), ("Change Voucher Type Captions", 392.0),
+        ("Long Name (to be shown during data entry)", 412.0), ("Short Name (to be shown in reports)", 432.0), ("Configure Standard POS Options", 545.0),
+    ];
+    head.extend(left.into_iter().map(|(label, val, y)| Fld::new("fixed", label, K::Show).val(val).at(10.0, y, 240.0, 200.0)));
+    head.extend(right.into_iter().map(|(label, y)| Fld::new("fixed", label, K::Show).at(450.0, y, 300.0, 30.0)));
+    for (key, id, text) in [("series", series, name), ("vtype", 0, v.code())] {
+        let mut f = Fld::new(key, "", K::Show);
+        (f.off, f.id, f.t) = (true, id, text.into());
+        head.push(f);
+    }
+    for f in &mut head {
+        f.at.1 *= 0.92;
+    }
+    let mut s = Sheet::new(What::Counter, "Voucher Series Configuration", head, vec![]);
+    s.note = format!("Voucher Type - {}  :  Series - {name}", v.title());
+    if sales {
+        counter_load(db, &mut s)?;
+    } else {
+        s.pos = Pos::Head(0);
+    }
     Ok(s)
 }
 
@@ -444,7 +481,7 @@ pub fn to_draft(db: &Db, s: &Sheet) -> Res<Draft> {
             }
             for (g, grid) in s.grids.iter().enumerate() {
                 if g == 1 && kind != Kind::Stock {
-                    for r in grid.rows.iter().filter(|r| !r.c[0].t.is_empty() && !(r.auto && r.c[2].t.is_empty())) {
+                    for r in grid.rows.iter().filter(|r| !r.c[0].t.is_empty() && !r.tax && !(r.auto && r.c[2].t.is_empty())) {
                         let sign = db.sundries()?.into_iter().find(|x| x.id == r.c[0].id).map_or(1, |x| x.sign);
                         d.sundries.push((r.c[0].id, sign * m(&r.c[2].t)));
                     }
@@ -553,10 +590,12 @@ pub fn from_draft(db: &Db, d: &Draft) -> Res<Sheet> {
             r.alt = l.alt;
             r.batches = d.batches.get(n).cloned().unwrap_or_default();
             r.serials = d.serials.get(n).cloned().unwrap_or_default();
-            (r.rate, r.disc, r.item_tax) = (l.rate, l.disc, if l.tax > 0 || (d.vtype.has_party() && voucher::tax_rate(&d.stype, -1) < 0) { l.tax } else { i.tax });
+            let kept = d.vtype.has_party() && voucher::tax_rate(&d.stype, -1) < 0 && (!manual_tax(d.vtype, &d.stype) || d.lines.iter().any(|l| l.tax > 0));
+            (r.rate, r.disc, r.item_tax) = (l.rate, l.disc, if l.tax > 0 || kept { l.tax } else { i.tax });
             s.grids[g].rows.push(r);
         }
         if d.vtype.has_party() {
+            s.taxed = d.lines.iter().any(|l| l.tax > 0);
             let heads = db.sundries()?;
             for (id, v) in &d.sundries {
                 let mut r = s.grids[1].blank();
@@ -647,10 +686,12 @@ pub fn recalc(db: &Db, s: &mut Sheet) -> Res<()> {
         let mut t = t;
         for before in [true, false] {
             let mut sum = if before { value } else { t.taxable + t.tax };
-            for r in s.grids[1].rows.iter_mut().filter(|r| !r.auto && !r.c[0].t.is_empty() && d.pre_tax(r.c[0].id) == before) {
+            for r in s.grids[1].rows.iter_mut().filter(|r| !r.auto && !r.tax && !r.c[0].t.is_empty() && d.pre_tax(r.c[0].id) == before) {
                 let p = money::parse_pct(&r.c[1].t).unwrap_or(0);
                 if p > 0 {
-                    r.c[2].t = money::money(money::mul_div(sum, p, 10_000));
+                    let part = money::mul_div(sum, p, 10_000);
+                    let rupees = heads.iter().any(|h| h.id == r.c[0].id && h.name == "Tax Collected at Source");
+                    r.c[2].t = money::money(if rupees { (part + 99).div_euclid(100) * 100 } else { part });
                 }
                 sum += heads.iter().find(|h| h.id == r.c[0].id).map_or(1, |h| h.sign) * m(&r.c[2].t);
             }
@@ -659,6 +700,7 @@ pub fn recalc(db: &Db, s: &mut Sheet) -> Res<()> {
         }
         round_off(db, s)?;
         let d = to_draft(db, s)?;
+        tax_lines(s, v, &voucher::totals(&d, voucher::interstate(db, &d)?));
         t = voucher::totals(&d, voucher::interstate(db, &d)?);
         s.grids[0].foot = vec![(1, qty.text()), (4, money::money(if itemwise { gross } else { t.items }))];
         s.grids[1].foot = vec![(0, "Total".into()), (2, money::money(t.total))];
@@ -677,7 +719,7 @@ pub fn recalc(db: &Db, s: &mut Sheet) -> Res<()> {
             if let Some(a) = db.accounts()?.into_iter().find(|a| a.id == d.party_id) {
                 s.note += &format!("Cur. Bal. : Rs. {}     GSTIN/UIN : {}", money::drcr(voucher::balance(db, a.id, s.id)?), a.gstin);
                 if inter == d.stype.starts_with("Local") {
-                    s.note += &format!("     Party is in {} - use a {} type", state_name(&d.place), if inter { "Central" } else { "Local" });
+                    s.note += &format!("     Party is in {}", state_name(&d.place));
                 }
             }
         }
@@ -774,6 +816,10 @@ fn units_info(db: &Db, i: &Item, l: &Line, units: &[(i64, String)], godown: i64,
     Ok((stock, line))
 }
 
+fn takes_amount(x: &Sundry) -> bool {
+    x.pct == 0 && (is_rounding(x) || matches!(x.name.as_str(), "Freight & Forwarding Charges" | "Packing Charges"))
+}
+
 fn is_rounding(x: &Sundry) -> bool {
     x.name.starts_with("Rounded Off")
 }
@@ -785,6 +831,64 @@ fn mark_rounding(db: &Db, d: &Draft, heads: &[Sundry], g: &mut Grid) -> Res<()> 
         r.auto = whole && (d.id == 0 || nearest) && heads.iter().any(|h| h.id == *id && is_rounding(h));
     }
     Ok(())
+}
+
+pub fn manual_tax(v: VType, stype: &str) -> bool {
+    v.kind() == Kind::Invoice && voucher::tax_on_bill(stype)
+}
+
+pub fn untaxed(s: &Sheet) -> Option<String> {
+    let What::Voucher(v) = s.what else { return None };
+    let stype = s.text("stype");
+    if s.taxed || s.untaxed_ok || !manual_tax(v, stype) {
+        return None;
+    }
+    let (n, r) = s.grids[0].rows.iter().enumerate().find(|(_, r)| !r.c[0].t.is_empty() && r.item_tax > 0)?;
+    let rate = if stype.starts_with("Local") { r.item_tax / 2 } else { r.item_tax };
+    Some(format!("No Tax has been charged for Item ({}) rated {}% at SrNo : {}\nWould you like to continue ?", r.c[0].t, money::pct(rate), n + 1))
+}
+
+fn tax_lines(s: &mut Sheet, v: VType, t: &voucher::Totals) {
+    let stype = s.text("stype").to_string();
+    let mut want = vec![];
+    if s.taxed && manual_tax(v, &stype) {
+        for (rate, a) in t.by_rate.iter().filter(|x| *x.0 > 0) {
+            if stype.starts_with("Local") {
+                want.push((TAX_LINES[0], rate / 2, a.cgst));
+                want.push((TAX_LINES[1], rate / 2, a.sgst));
+            } else {
+                want.push((TAX_LINES[2], *rate, a.igst));
+            }
+        }
+    }
+    let g = &mut s.grids[1];
+    let at = g.rows.iter().position(|r| r.tax).or_else(|| g.rows.iter().position(|r| r.c[0].t.is_empty())).unwrap_or(g.rows.len());
+    if want.is_empty() && !g.rows.iter().any(|r| r.tax) {
+        return;
+    }
+    let before = g.rows[..at].iter().filter(|r| !r.tax).count();
+    g.rows.retain(|r| !r.tax);
+    for (n, ((id, name), rate, amount)) in want.into_iter().enumerate() {
+        let mut r = g.blank();
+        r.c[0] = Cell { t: name.to_string(), id, off: false };
+        (r.c[1].t, r.c[2].t) = (money::pct(rate), money::money(amount));
+        (r.c[1].off, r.c[2].off, r.tax) = (true, true, true);
+        g.rows.insert(before + n, r);
+    }
+    if !g.rows.iter().any(|r| r.c[0].t.is_empty()) {
+        let blank = g.blank();
+        g.rows.push(blank);
+    }
+}
+
+pub fn apply_tax(db: &Db, s: &mut Sheet) -> Res<()> {
+    let What::Voucher(v) = s.what else { return Ok(()) };
+    if !manual_tax(v, s.text("stype")) {
+        return Err("This bill type has no tax lines to apply".into());
+    }
+    s.taxed = true;
+    s.dirty = true;
+    recalc(db, s)
 }
 
 fn round_off(db: &Db, s: &mut Sheet) -> Res<()> {
@@ -878,10 +982,7 @@ pub fn commit(db: Option<&Db>, s: &mut Sheet, raw: &str, pick: Option<Opt>) -> R
     match s.what.clone() {
         What::Options | What::TdsParty | What::TdsExpense | What::TdsCalc | What::Deposit => tds_changed(db, s)?,
         What::Voucher(v) => voucher_commit(db.ok_or("Open a company first")?, s, v, was, same)?,
-        What::Counter => match s.pos {
-            Pos::Head(0) if !same => counter_load(db.ok_or("Open a company first")?, s)?,
-            _ => counter_toggle(s),
-        },
+        What::Counter => counter_toggle(s),
         What::Master(k) => master_commit(db.ok_or("Open a company first")?, s, k, &out)?,
         What::Import(_) => {
             s.dirty = false;
@@ -1216,12 +1317,26 @@ fn voucher_commit(db: &Db, s: &mut Sheet, v: VType, was: i64, same: bool) -> Res
         if items_grid && matches!(c, 1 | 2) && r == 0 && matches!((v, g), (VType::Production, 0) | (VType::Unassemble, 1)) {
             scale_bom(db, s, v)?;
         }
-        if !items_grid && v.kind() != Kind::Accounting {
+        if !items_grid && v.kind() != Kind::Accounting && TAX_LINES.iter().any(|t| t.0 == id) {
+            if !s.grids[g].rows[r].tax {
+                let local = s.text("stype").starts_with("Local");
+                s.grids[g].rows[r] = s.grids[g].blank();
+                if (id == TAX_LINES[2].0) == local {
+                    return Err(if local { "This is a Local type bill, so it takes CGST and SGST" } else { "This type of bill takes IGST" }.into());
+                }
+                apply_tax(db, s)?;
+            }
+        } else if !items_grid && v.kind() != Kind::Accounting {
+            if std::mem::take(&mut s.grids[g].rows[r].tax) {
+                s.taxed = false;
+                (s.grids[g].rows[r].c[1].off, s.grids[g].rows[r].c[2].off) = (false, false);
+            }
             let x = db.sundries()?.into_iter().find(|x| x.id == s.grids[g].rows[r].c[0].id).ok_or("Select a bill sundry")?;
             if c == 0 && !same {
                 s.grids[g].rows[r].c[1].t = if x.pct > 0 { money::pct(x.pct) } else { String::new() };
                 s.grids[g].rows[r].c[2].t.clear();
                 s.grids[g].rows[r].auto = x.pct == 0 && is_rounding(&x);
+                s.grids[g].rows[r].c[1].off = takes_amount(&x);
             }
             if c > 0 {
                 s.grids[g].rows[r].auto = is_rounding(&x) && s.grids[g].rows[r].c[c].t.is_empty();

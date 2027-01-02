@@ -93,29 +93,49 @@ impl VType {
     }
 }
 
-pub const TAX_TYPES: [&str; 17] = [
+pub fn offered(stype: &str, sale: bool) -> bool {
+    if sale {
+        !stype.starts_with("Import") && !stype.contains("RCM")
+    } else {
+        !stype.starts_with("Export") && stype != "SEZ-ZeroRated"
+    }
+}
+
+pub const TAX_TYPES: [&str; 23] = [
     "Central-18%", "Central-40%", "Central-5%", "Central-Exempt", "Central-ItemWise", "Central-MultiRate", "Central-Nil Rated", "Central-TaxIncl.",
-    "Export-Taxable", "Local-18%", "Local-40%", "Local-5%", "Local-Exempt", "Local-ItemWise", "Local-MultiRate", "Local-Nil Rated", "Local-TaxIncl.",
+    "Export-Taxable", "Export-ZeroRated", "Import-Taxable", "Local-18%", "Local-40%", "Local-5%", "Local-Exempt", "Local-ItemWise", "Local-MultiRate", "Local-Nil Rated",
+    "Local-RCM / UnReg", "Local-TaxIncl.", "Service Import-RCM", "SEZ-Taxable", "SEZ-ZeroRated",
 ];
+
+pub fn tax_on_bill(stype: &str) -> bool {
+    !stype.ends_with("ItemWise") && !stype.ends_with("TaxIncl.") && tax_rate(stype, 1800) > 0
+}
 
 pub fn tax_rate(stype: &str, item_rate: i64) -> i64 {
     match stype.split_once('-').map_or("", |x| x.1) {
         "18%" => 1800,
         "40%" => 4000,
         "5%" => 500,
-        "Exempt" | "Nil Rated" => 0,
+        "Exempt" | "Nil Rated" | "ZeroRated" | "RCM" | "RCM / UnReg" => 0,
         _ => item_rate,
     }
 }
 
 pub fn tax_type_help(stype: &str) -> String {
     let (region, mode) = stype.split_once('-').unwrap_or(("", ""));
-    let place = match region { "Local" => "Within the state (CGST + SGST)", "Central" => "To or from another state (IGST)", _ => "Outside India (IGST)" };
+    let place = match region {
+        "Local" => "Within the state (CGST + SGST)",
+        "Central" => "To or from another state (IGST)",
+        "SEZ" => "To or from a SEZ unit (IGST)",
+        "Import" | "Service Import" => "From outside India (IGST)",
+        _ => "Outside India (IGST)",
+    };
     let how = match mode {
         "ItemWise" => "Tax is worked out on each item line, at the item's own rate.",
-        "MultiRate" | "Taxable" => "Tax is added at the end of the bill, at each item's own rate.",
+        "MultiRate" | "Taxable" => "Press Apply Tax (F4) to add tax lines at the end of the bill, at each item's own rate.",
         "TaxIncl." => "Prices already include tax.",
-        "Exempt" | "Nil Rated" => "No tax is charged.",
+        "Exempt" | "Nil Rated" | "ZeroRated" => "No tax is charged.",
+        "RCM" | "RCM / UnReg" => "Reverse charge: the tax is not added to the bill. You pay it to the government yourself.",
         _ => "Every item is taxed at this one rate.",
     };
     format!("{place}\n{how}")
@@ -358,6 +378,9 @@ pub fn unfrozen(db: &Db, date: NaiveDate) -> Res<()> {
 }
 
 pub fn interstate(db: &Db, d: &Draft) -> Res<bool> {
+    if !d.stype.is_empty() {
+        return Ok(!d.stype.starts_with("Local"));
+    }
     let home = db.company()?.state;
     Ok(!d.place.is_empty() && d.place != home)
 }
@@ -789,14 +812,11 @@ fn validate(db: &Db, d: &Draft) -> Res<()> {
         if crate::db::state_name(&d.place).is_empty() {
             return Err("Select the place of supply".into());
         }
-        let inter = interstate(db, d)?;
-        if inter == d.stype.starts_with("Local") {
-            return Err(format!("The party is {}, so use a {} type", if inter { "outside your state" } else { "in your own state" }, if inter { "Central or Export" } else { "Local" }));
-        }
         if d.stype.starts_with("Export") && known(d.party_id).is_some_and(|a| a.state != "96") {
             return Err("An Export type can be used only for a party whose state is Foreign Country".into());
         }
-        if let Some(n) = d.lines.iter().position(|l| l.tax != tax_rate(&d.stype, l.tax)) {
+        let untaxed = tax_on_bill(&d.stype) && d.lines.iter().all(|l| l.tax == 0);
+        if let Some(n) = d.lines.iter().position(|l| !untaxed && l.tax != tax_rate(&d.stype, l.tax)) {
             return Err(format!("The tax on line {} does not match {}", n + 1, d.stype));
         }
         let known_sundries = db.sundries()?;
@@ -806,7 +826,7 @@ fn validate(db: &Db, d: &Draft) -> Res<()> {
         if d.due_date.is_some_and(|x| x < d.date) {
             return Err("The due date is before the voucher date".into());
         }
-        let t = totals(d, inter);
+        let t = totals(d, interstate(db, d)?);
         if t.items + t.before < 0 {
             return Err("The reduction before tax cannot be more than the value of the items".into());
         }

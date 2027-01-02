@@ -1,9 +1,10 @@
+use super::series;
 use crate::alarms::{Alarm, LEVELS};
 use crate::batch::{Batch, Stock};
 use crate::bank::Key as BankKey;
 use crate::db::{category_key, BillRef, Db, OldCheque, Simple, STATES};
 use crate::reports::Master;
-use crate::voucher::{VType, TAX_TYPES};
+use crate::voucher::{offered, VType, TAX_TYPES};
 use crate::Res;
 use chrono::NaiveDate;
 use eframe::egui::{self, Align2, Color32, FontId, Label, Rect, RichText, Sense, Ui};
@@ -28,7 +29,7 @@ pub enum Src {
     Transporter,
     Users,
     State,
-    TaxType,
+    TaxType(bool),
     Fixed(Vec<Opt>),
     LineUnit,
 }
@@ -36,7 +37,7 @@ pub enum Src {
 impl Src {
     pub fn no_match(&self) -> &'static str {
         match self {
-            Src::Fixed(_) | Src::State | Src::TaxType | Src::LineUnit => "Nothing matches. Choose one from the list",
+            Src::Fixed(_) | Src::State | Src::TaxType(_) | Src::LineUnit => "Nothing matches. Choose one from the list",
             _ => "Nothing matches. Press F3 to add a new one",
         }
     }
@@ -78,6 +79,8 @@ pub struct Cell {
     pub off: bool,
 }
 
+pub const TAX_LINES: [(i64, &str); 3] = [(-101, "CGST"), (-102, "SGST"), (-103, "IGST")];
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub c: Vec<Cell>,
@@ -85,6 +88,7 @@ pub struct Line {
     pub disc: i64,
     pub item_tax: i64,
     pub auto: bool,
+    pub tax: bool,
     pub alt: Option<crate::voucher::Alt>,
     pub batches: Vec<Batch>,
     pub serials: Vec<String>,
@@ -203,6 +207,8 @@ pub struct Sheet {
     pub deposit: Option<crate::tds::Deposit>,
     pub transport: Option<crate::voucher::Transport>,
     pub transport_seen: bool,
+    pub taxed: bool,
+    pub untaxed_ok: bool,
     pub title: String,
     pub id: i64,
     pub head: Vec<Fld>,
@@ -315,7 +321,7 @@ impl Sheet {
         let first = head.iter().position(|f| !f.off && !f.skip && f.k != K::Show);
         Sheet {
             what, title: title.into(), id: 0, head, grids, pos: first.map_or(Pos::Cell(0, 0, 0), Pos::Head), edit: None, opts: vec![], hl: 0, dirty: false,
-            nested: false, note: String::new(), day: String::new(), next_no: String::new(), info: vec![], adj: BTreeMap::new(), refs: BTreeMap::new(), openings: vec![], cheques: vec![], levels: vec![], source: 0, before_tax: BTreeMap::new(), due: None, ref_no: String::new(), ref_date: None, due_seen: false, owed: false, fresh: false, warn: String::new(), reprice: false, alarm: None, passed: false, hsn_seen: false, answered: 0, straight: false, levels_unit: 0, cancelled: false, number_seen: None, batch: None, batch_seen: false, serial: None, serial_seen: false, settings: vec![], tds: vec![], tds_asked: vec![], tds_seen: false, tds_info: vec![], deposit: None, transport: None, transport_seen: false,
+            nested: false, note: String::new(), day: String::new(), next_no: String::new(), info: vec![], adj: BTreeMap::new(), refs: BTreeMap::new(), openings: vec![], cheques: vec![], levels: vec![], source: 0, before_tax: BTreeMap::new(), due: None, ref_no: String::new(), ref_date: None, due_seen: false, owed: false, fresh: false, warn: String::new(), reprice: false, alarm: None, passed: false, hsn_seen: false, answered: 0, straight: false, levels_unit: 0, cancelled: false, number_seen: None, batch: None, batch_seen: false, serial: None, serial_seen: false, settings: vec![], tds: vec![], tds_asked: vec![], tds_seen: false, tds_info: vec![], deposit: None, transport: None, transport_seen: false, taxed: false, untaxed_ok: false,
         }
     }
     pub fn f(&self, key: &str) -> Option<&Fld> {
@@ -529,7 +535,7 @@ pub fn options(db: Option<&Db>, src: &Src) -> Res<Vec<Opt>> {
             v.sort_by(|a, b| a.1.cmp(&b.1));
             return Ok(v);
         }
-        Src::TaxType => return Ok(TAX_TYPES.iter().enumerate().map(|(i, t)| (i as i64 + 1, t.to_string(), String::new())).collect()),
+        Src::TaxType(sale) => return Ok(TAX_TYPES.iter().enumerate().filter(|(_, t)| offered(t, *sale)).map(|(i, t)| (i as i64 + 1, t.to_string(), String::new())).collect()),
         Src::Fixed(v) => return Ok(v.clone()),
         _ => {}
     }
@@ -558,7 +564,8 @@ pub fn options(db: Option<&Db>, src: &Src) -> Res<Vec<Opt>> {
             db.items()?.into_iter().map(|i| (i.id, i.name, g.get(&i.group_id).cloned().unwrap_or_default())).collect()
         }
         Src::Simple(s) => db.simple(*s)?.into_iter().map(|x| (x.0, x.1, String::new())).collect::<Vec<_>>().sorted(),
-        Src::Sundry => db.sundries()?.into_iter().map(|s| (s.id, s.name, if s.sign > 0 { "Additive" } else { "Subtractive" }.into())).collect(),
+        Src::Sundry => db.sundries()?.into_iter().map(|s| (s.id, s.name, if s.sign > 0 { "Additive" } else { "Subtractive" }.into()))
+            .chain(TAX_LINES.iter().map(|(id, n)| (*id, n.to_string(), "Additive".into()))).collect(),
         Src::Bom => db.boms()?.into_iter().map(|b| (b.id, b.name, String::new())).collect(),
         Src::Series(v) => std::iter::once((0, "Main".to_string(), String::new())).chain(db.series(*v)?.into_iter().map(|s| (s.id, s.name, String::new()))).collect(),
         Src::TaxCategory => db.tax_categories()?.into_iter().map(|c| (c.id, c.name, crate::ui::forms::tax_kind(&c.kind).1.into())).collect(),
@@ -692,9 +699,15 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, tall: f32, on: bool)
         }
     }
     let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(origin + egui::vec2(x, y * tall), egui::vec2(w, h * tall));
+    let plain = s.what == What::Counter;
     for (i, f) in s.head.iter().enumerate().filter(|(_, f)| !f.off) {
         let (x, y, lw, w) = f.at;
-        text(ui, at(x, y, lw, FIELD), &f.label, LABEL, false, false, Sense::hover());
+        let label = match (plain, f.k == K::Show) {
+            (false, _) => LABEL,
+            (true, false) => series::MAROON,
+            (true, true) => series::GREY,
+        };
+        text(ui, at(x, y, lw, FIELD), &f.label, label, false, false, Sense::hover());
         let r = at(x + lw, y, w, FIELD);
         let cur = on && s.pos == Pos::Head(i);
         if f.k == K::Alarm {
@@ -706,7 +719,11 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, tall: f32, on: bool)
             }
             continue;
         }
-        input_box(ui, r, &f.k, cur);
+        if !plain {
+            input_box(ui, r, &f.k, cur);
+        } else if cur && f.k != K::Show {
+            ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+        }
         if cur {
             active = Some(r);
         }
@@ -720,8 +737,9 @@ pub fn draw(ui: &mut Ui, s: &mut Sheet, origin: egui::Pos2, tall: f32, on: bool)
         }
         if !(cur && s.edit.is_some()) {
             let stars = "\u{2022}".repeat(f.t.chars().count());
-            let resp = text(ui, r, if f.k == K::Password { &stars } else { &f.t }, INK, true, matches!(f.k, K::Money | K::Qty | K::Pct), Sense::click());
-            if resp.clicked() {
+            let ink = if plain && cur && f.k != K::Show { Color32::WHITE } else { INK };
+            let resp = text(ui, r, if f.k == K::Password { &stars } else { &f.t }, ink, true, matches!(f.k, K::Money | K::Qty | K::Pct), Sense::click());
+            if resp.clicked() && !(plain && f.k == K::Show) {
                 click = Some(if f.k == K::Show { Click::Locked(f.label.clone()) } else { Click::At(Pos::Head(i)) });
             }
             if f.k != K::Show && !cur {

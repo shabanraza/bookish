@@ -2532,3 +2532,32 @@ fn a_file_from_before_tds_upgrades_and_behaves_as_before() {
     assert!(d.tds.is_empty() && d.deposit.is_none());
     t.save(&d);
 }
+
+#[test]
+fn the_chosen_type_decides_the_tax_whatever_the_party_state() {
+    let mut t = setup();
+    let a = t.item("Soap", 100, 1000);
+    let far = t.account("Delhi shop", "Sundry Debtors", "07", "");
+    let near = t.customer();
+    t.save(&Draft { place: "07".into(), ..bill(VType::Sales, 2, far, vec![line(a, 1, 1000)]) });
+    t.save(&Draft { stype: "Central-ItemWise".into(), ..bill(VType::Sales, 3, near, vec![line(a, 1, 500)]) });
+    let g = t.april(Report::GstSummary);
+    assert_eq!(row(&g, "Output tax on sales: total")[2..5], ["90.00", "90.00", "90.00"]);
+}
+
+#[test]
+fn sez_zero_rated_and_reverse_charge_types_reach_gstr3b() {
+    let mut t = setup();
+    let a = t.item("Soap", 100, 1000);
+    let unit = t.account("SEZ unit", "Sundry Debtors", "09", "09AAACH7409R1ZZ");
+    let seller = t.supplier();
+    let typed = |v, d, party, stype: &str, qty_rate| Draft { stype: stype.into(), ..bill(v, d, party, vec![Line { tax: tax_rate(stype, 1800), ..line(a, 1, qty_rate) }]) };
+    t.save(&typed(VType::Sales, 2, unit, "SEZ-Taxable", 1000));
+    t.save(&typed(VType::Sales, 3, unit, "SEZ-ZeroRated", 300));
+    let bought = t.save(&typed(VType::Purchase, 4, seller, "Local-RCM / UnReg", 700));
+    assert_eq!(load(&t.db, bought).unwrap().lines[0].tax, 0);
+    let g = t.april(Report::Gst3b);
+    assert_eq!(cells(&g, "(a) Outward")[0], "0.00");
+    assert_eq!(cells(&g, "(b) Outward"), ["1,300.00", "180.00", "0.00", "0.00"]);
+    assert_eq!(cells(&g, "Not included: reverse charge purchases"), ["700.00", "", "", ""]);
+}

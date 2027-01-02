@@ -560,7 +560,7 @@ impl Drive {
     fn bill_with_rounding(&mut self) {
         self.press(Key::F8, Modifiers::ALT);
         self.fill(&["", "", "sample c", "", "sample i", "3", "100.30", "", "", "", "rounded off (-)"]);
-        assert_eq!(self.at(), "1:0:1", "{}", self.app.msg);
+        assert_eq!(self.at(), "1:0:2", "{}", self.app.msg);
     }
     fn requantify(&mut self, qty: &str, price: &str) {
         while self.at().starts_with("1:") {
@@ -616,7 +616,6 @@ fn a_filled_in_rounding_follows_the_bill_until_typed_over() {
     d.app.stack.clear();
 
     d.bill_with_rounding();
-    d.key(Key::ArrowRight);
     assert_eq!(d.at(), "1:0:2");
     d.fill(&["0.50"]);
     d.requantify("2", "100.30");
@@ -1829,7 +1828,7 @@ impl Drive {
     fn scrolled_to(&mut self, name: &str) -> bool {
         let reachable = |d: &mut Drive| d.texts().iter().any(|t| t.0 == name && t.2.contains(t.1.center()));
         let wheel = |d: &mut Drive, by: f32| {
-            d.frame(vec![Event::PointerMoved(egui::pos2(150.0, d.size.y * 0.4))], Modifiers::NONE);
+            d.frame(vec![Event::PointerMoved(d.app.menu_rect().center())], Modifiers::NONE);
             d.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, by), modifiers: Modifiers::NONE }], Modifiers::NONE);
             for _ in 0..20 {
                 d.frame(vec![], Modifiers::NONE);
@@ -2038,19 +2037,9 @@ fn no_text_is_cut_in_the_smallest_window() {
 }
 
 #[test]
-fn no_text_is_cut_beside_the_sidebar() {
+fn no_text_is_cut_under_the_menu_bar() {
     no_text_is_cut(1.0, egui::vec2(1366.0, 768.0));
     no_text_is_cut(1.0, egui::vec2(1280.0, 720.0));
-}
-
-#[test]
-fn the_sidebar_floats_only_where_there_is_no_room_for_it() {
-    let mut d = Drive::company();
-    d.size = egui::vec2(1000.0, 660.0);
-    d.press(Key::F1, Modifiers::ALT);
-    assert!(!d.left_of_content("Transactions"));
-    d.tap("Menu");
-    assert!(d.left_of_content("Transactions"));
 }
 
 #[test]
@@ -5624,17 +5613,27 @@ fn a_tds_line_moved_to_another_account_cannot_be_saved() {
 }
 
 impl Drive {
+    fn series_screen(&mut self) {
+        for _ in 0..3 {
+            if let Some(name) = ["Voucher Series Configuration", "Configuration", "Administration"].into_iter().find(|n| self.sees(n)) {
+                self.tap(name);
+            }
+        }
+        assert!(self.sees("Select the Voucher Series to Configure"), "{}", self.app.msg);
+    }
+    fn configure(&mut self, vtype: &str) {
+        self.series_screen();
+        for name in [vtype, "Main", "Voucher Configuration"] {
+            self.tap(name);
+        }
+    }
     fn counter_setup(&mut self) {
         self.size = egui::vec2(1366.0, 900.0);
         self.app.today = april(30);
         self.frame(vec![], Modifiers::NONE);
-        for _ in 0..3 {
-            if let Some(name) = ["Voucher Configuration", "Configuration", "Administration"].into_iter().find(|n| self.sees(n)) {
-                self.tap(name);
-            }
-        }
-        assert_eq!((self.sheet().title.as_str(), self.at().as_str()), ("Voucher Configuration (Sales)", "series"), "{}", self.app.msg);
-        for t in ["Voucher Series", "Enable Advanced POS Data Entry", "POS Default Party"] {
+        self.configure("Sales");
+        assert_eq!((self.sheet().title.as_str(), self.at().as_str()), ("Voucher Series Configuration", "transport"), "{}", self.app.msg);
+        for t in ["Voucher Type - Sales  :  Series - Main", "Enable Advanced POS Data Entry", "POS Default Party"] {
             assert!(self.sees(t), "{t}");
         }
     }
@@ -5647,7 +5646,7 @@ impl Drive {
     }
     fn counter_billing(&mut self) {
         self.counter_setup();
-        self.fill(&["", "", "y"]);
+        self.fill(&["", "y"]);
         assert_eq!(self.at(), "posparty", "{}", self.app.msg);
         self.text("cash");
         self.key(Key::Enter);
@@ -5690,7 +5689,7 @@ fn counter_billing_can_be_switched_off_again() {
     d.counter_billing();
     d.counter_setup();
     assert_eq!((d.sheet().text("pos"), d.sheet().text("posparty")), ("Y", "Cash"), "{}", d.app.msg);
-    d.fill(&["", "", "n"]);
+    d.fill(&["", "n"]);
     if d.app.dlg.is_none() {
         d.counter_save();
     } else {
@@ -5743,7 +5742,7 @@ impl Drive {
     fn transport_asked(&mut self, answer: &str) {
         self.counter_setup();
         assert!(self.sees("Input Transport Details"));
-        self.fill(&["", answer]);
+        self.fill(&[answer]);
         self.counter_save();
     }
     fn say_yes_to_saving(&mut self) {
@@ -6355,14 +6354,9 @@ fn enter_on_an_ageing_row_opens_that_partys_fifo_bills() {
     assert_eq!(d.tab().table.title, "Ageing Receivables (FIFO Basis)");
 }
 
-const SIDE: f32 = 300.0;
-
 impl Drive {
-    fn left_of_content(&mut self, name: &str) -> bool {
-        self.shown().iter().any(|x| x.0 == name && x.1.x < SIDE)
-    }
     fn middle_of_content(&self) -> egui::Pos2 {
-        egui::pos2(SIDE + (self.size.x - SIDE) / 2.0, self.size.y / 2.0)
+        egui::pos2(self.size.x / 2.0, self.size.y / 2.0)
     }
     fn wait(&mut self, seconds: u32) {
         for _ in 0..seconds * 60 {
@@ -6388,38 +6382,74 @@ impl Drive {
 }
 
 #[test]
-fn the_sidebar_stays_beside_the_screen_being_worked_on() {
+fn the_menu_is_a_bar_across_the_top() {
     let mut d = Drive::company();
     d.press(Key::F1, Modifiers::ALT);
     assert!(!d.app.menu_shown(), "the keyboard is on the entry screen");
-    assert!(d.left_of_content("Transactions") && d.left_of_content("Display"));
-    let title = d.spot("Add Account");
-    assert!(title.x > SIDE, "{title:?}");
-    assert!(d.spot("Name").x > SIDE);
+    let at: Vec<egui::Pos2> = ["Administration", "Transactions", "Display", "Printing", "Help", "Favourites", "Exit"].iter().map(|n| d.spot(n)).collect();
+    assert!(at.iter().all(|p| (p.y - at[0].y).abs() < 2.0 && p.y < 100.0), "{at:?}");
+    assert!(at.windows(2).all(|w| w[0].x < w[1].x), "{at:?}");
+    assert!(d.spot("Add Account").y > at[0].y);
+}
+
+impl Drive {
+    fn point(&mut self, p: egui::Pos2) {
+        self.frame(vec![Event::PointerMoved(p)], Modifiers::NONE);
+        self.frame(vec![], Modifiers::NONE);
+    }
 }
 
 #[test]
-fn a_click_on_the_sidebar_works_while_a_screen_is_open() {
+fn resting_the_pointer_on_a_heading_opens_its_list_and_leaving_closes_it() {
+    let mut d = Drive::company();
+    d.press(Key::F1, Modifiers::ALT);
+    d.wait(1);
+    d.point(egui::pos2(1200.0, 600.0));
+    let display = d.spot("Display");
+    d.point(display);
+    assert!(d.app.menu_shown() && d.sees("Account Books"));
+    let trans = d.spot("Transactions");
+    d.point(trans);
+    assert!(d.sees("Payment") && !d.sees("Account Books"));
+    let list = d.spot("Payment");
+    d.point(list);
+    assert!(d.app.menu_shown(), "the list stays while the pointer is on it");
+    d.point(egui::pos2(1200.0, 600.0));
+    assert!(!d.app.menu_shown(), "the pointer has left");
+    assert!(matches!(d.app.stack.last(), Some(Screen::Sheet(_))));
+}
+
+#[test]
+fn a_clicked_list_stays_when_the_pointer_leaves() {
     let mut d = Drive::company();
     d.press(Key::F1, Modifiers::ALT);
     d.tap("Display");
-    assert!(d.app.menu_shown(), "the sidebar takes the keyboard");
+    d.point(egui::pos2(1200.0, 600.0));
+    assert!(d.app.menu_shown());
+}
+
+#[test]
+fn a_click_on_the_menu_works_while_a_screen_is_open() {
+    let mut d = Drive::company();
+    d.press(Key::F1, Modifiers::ALT);
+    d.tap("Display");
+    assert!(d.app.menu_shown(), "the menu takes the keyboard");
     d.tap("Account Books");
     assert!(d.sees("Day Book"));
     assert!(matches!(d.app.stack.last(), Some(Screen::Sheet(_))), "the entry is still open");
 }
 
 #[test]
-fn a_click_on_the_screen_takes_the_keyboard_back_from_the_sidebar() {
+fn a_click_on_the_screen_takes_the_keyboard_back_from_the_menu() {
     let mut d = Drive::company();
     d.press(Key::F1, Modifiers::ALT);
     d.tap("Display");
-    d.tap("Name");
+    d.click(1200.0, 600.0);
     assert!(!d.app.menu_shown());
 }
 
 #[test]
-fn sidebar_rows_have_room() {
+fn menu_rows_have_room() {
     let mut d = Drive::company();
     d.tap("Transactions");
     let (a, b) = (d.spot("Sales"), d.spot("Purchase"));
@@ -6506,7 +6536,7 @@ fn no_menu_row_is_shown_half_hidden() {
     for size in [egui::vec2(1366.0, 768.0), egui::vec2(1456.0, 819.0), egui::vec2(1920.0, 1080.0)] {
         d.size = size;
         d.wait(1);
-        let half: Vec<String> = d.texts().into_iter().filter(|t| t.1.left() < SIDE && t.2.width() < SIDE && t.2.height() > 1.0 && t.2.height() < 29.0).map(|t| t.0).collect();
+        let half: Vec<String> = d.texts().into_iter().filter(|t| d.app.menu_rect().contains(t.1.center()) && t.2.height() > 1.0 && t.2.height() < 29.0).map(|t| t.0).collect();
         assert!(half.is_empty(), "{size:?}: {half:?}");
     }
 }
@@ -6555,9 +6585,9 @@ fn the_home_screen_lists_the_daily_entries_and_their_keys() {
     let mut d = Drive::company();
     for (name, key) in [("Add Sales", "Alt + F8"), ("Add Purchase", "Alt + F9"), ("Add Payment", "Alt + F5"), ("Add Receipt", "Alt + F6"), ("Add Journal", "Alt + F7")] {
         let all = d.shown();
-        assert!(all.iter().any(|x| x.0 == name && x.1.x > SIDE) && all.iter().any(|x| x.0 == key && x.1.x > SIDE), "{name} {key}");
+        assert!(all.iter().any(|x| x.0 == name && x.1.y > 100.0) && all.iter().any(|x| x.0 == key && x.1.y > 100.0), "{name} {key}");
     }
-    let sales = d.shown().into_iter().find(|x| x.0 == "Add Sales" && x.1.x > SIDE).unwrap().1;
+    let sales = d.shown().into_iter().find(|x| x.0 == "Add Sales" && x.1.y > 100.0).unwrap().1;
     d.click(sales.x, sales.y);
     assert_eq!(d.sheet().title, "Add Sales Voucher");
 }
@@ -6593,7 +6623,7 @@ fn a_tall_screen_gives_voucher_rows_more_room() {
 #[test]
 fn a_voucher_starts_at_the_left_with_a_margin() {
     let mut d = journal_on(egui::vec2(1920.0, 1080.0));
-    let left = d.rect_of("Series").left() - SIDE;
+    let left = d.rect_of("Series").left();
     assert!(left > 20.0 && left < 60.0, "{left}");
 }
 
@@ -6608,7 +6638,7 @@ fn a_report_table_has_a_standard_width_at_the_left() {
     }
     d.wait(1);
     let (first, last) = (d.rect_of("Account"), d.rect_of("Credit (Rs.)"));
-    let left = first.left() - SIDE;
+    let left = first.left();
     assert!(left > 20.0 && left < 60.0, "{left}");
     let wide = last.right() - first.left();
     assert!(wide > 700.0 && wide < 900.0, "{wide}");
@@ -6653,14 +6683,13 @@ fn a_voucher_has_no_purple_writing() {
 }
 
 #[test]
-fn the_menu_button_goes_where_the_sidebar_is_always_shown() {
+fn there_is_no_menu_button_at_any_size() {
     let mut d = Drive::company();
-    d.wait(1);
-    assert!(!d.sees("Menu"));
-    d.press(Key::M, Modifiers::CTRL | Modifiers::ALT);
-    d.size = egui::vec2(1000.0, 660.0);
-    d.wait(1);
-    assert!(d.sees("Menu"));
+    for size in [egui::vec2(1366.0, 768.0), egui::vec2(1000.0, 660.0)] {
+        d.size = size;
+        d.wait(1);
+        assert!(!d.sees("Menu") && d.sees("Administration") && d.sees("Exit"), "{size:?}");
+    }
 }
 
 #[test]
@@ -6715,4 +6744,233 @@ fn a_notice_that_something_was_copied_is_not_shown_as_a_problem() {
     d.wait(1);
     assert!(d.app.msg.starts_with("Copied"), "{}", d.app.msg);
     assert!(d.sees("Done") && !d.sees("Please check"));
+}
+
+#[test]
+fn freight_typed_after_choosing_it_is_rupees_not_a_percentage() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.item();
+    d.sale();
+    d.down_to_sundry();
+    d.fill(&["freight"]);
+    assert_eq!(d.at(), "1:0:2", "{}", d.app.msg);
+    d.fill(&["50"]);
+    let r = &d.sheet().grids[1].rows[0].c;
+    assert_eq!((r[1].t.as_str(), r[2].t.as_str()), ("", "50.00"));
+}
+
+#[test]
+fn voucher_series_configuration_lists_the_types_and_their_series() {
+    let mut d = Drive::company();
+    d.series_screen();
+    for t in ["Sales", "Purchase", "Payment", "Journal", "Add New", "Modify Series", "Delete Series", "Quit", "Voucher Numbering", "Voucher Configuration", "Bulk Voucher Numbering"] {
+        assert!(d.sees(t), "{t}");
+    }
+    assert!(!d.sees("Main"));
+    d.tap("Sales");
+    assert!(d.sees("Main"));
+    d.tap("Quit");
+    assert!(d.app.stack.is_empty());
+}
+
+#[test]
+fn the_voucher_series_screen_works_from_the_keyboard() {
+    let mut d = Drive::company();
+    d.series_screen();
+    d.key(Key::ArrowDown);
+    d.key(Key::Enter);
+    d.key(Key::ArrowDown);
+    d.key(Key::C);
+    assert!(d.sees("Voucher Type - Purchase  :  Series - Main"), "{}", d.app.msg);
+    d.key(Key::Escape);
+    d.key(Key::Y);
+    assert!(d.sees("Select the Voucher Series to Configure"), "{}", d.dialog());
+    d.key(Key::Escape);
+    assert!(d.app.stack.is_empty());
+}
+
+#[test]
+fn add_new_and_modify_series_open_the_series_for_the_chosen_type() {
+    let mut d = Drive::company();
+    d.series_screen();
+    d.tap("Purchase");
+    d.tap("Add New");
+    assert_eq!(d.sheet().text("vtype"), "Purchase");
+    d.app.stack.pop();
+    d.tap("Main");
+    d.tap("Modify Series");
+    assert_eq!((d.sheet().text("vtype"), d.sheet().text("name")), ("Purchase", "Main"));
+}
+
+#[test]
+fn a_configuration_page_shows_the_settings_in_two_columns() {
+    let mut d = Drive::company();
+    d.configure("Sales");
+    for t in ["No. Of Optional Fields", "Item-wise Discount", "Simple Discount % of Amount", "Set Default Date in Voucher as", "Input Transport Details", "Auto Round off Final Amt.", "Print Sales Invoice After Saving", "Enable Settlement Details", "Grey settings are not available yet"] {
+        assert!(d.sees(t), "{t}");
+    }
+    assert!(d.spot("Input Transport Details").x > d.spot("Item-wise Discount").x + 200.0);
+}
+
+#[test]
+fn saving_the_purchase_page_leaves_the_sales_settings_alone() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    let party = d.account("Sample customer");
+    d.app.db.as_mut().unwrap().set_counter(0, Some(party)).unwrap();
+    d.configure("Purchase");
+    assert!(d.sees("Print Purchase Invoice After Saving"));
+    assert!(!d.fills().contains(&egui::Color32::BLACK), "nothing on this page can be typed in");
+    d.key(Key::F2);
+    d.key(Key::Enter);
+    assert_eq!(d.app.db.as_ref().unwrap().counter(0), Some(party), "{}", d.app.msg);
+}
+
+#[test]
+fn the_configuration_screens_fit_a_small_laptop() {
+    let mut d = Drive::company();
+    d.size = egui::vec2(1366.0, 768.0);
+    d.series_screen();
+    for name in ["Modify Series", "Delete Series"] {
+        assert!(d.rect_of(name).height() < 24.0, "{name} wraps");
+    }
+    for name in ["Sales", "Main", "Voucher Configuration"] {
+        d.tap(name);
+    }
+    d.wait(1);
+    let (save, keys) = (d.spot("Save (F2)"), d.spot("F2 - Done"));
+    assert!(save.y + 16.0 < keys.y - 20.0, "{save:?} {keys:?}");
+    assert!(d.sees("Long Name (to be shown during data entry)"));
+    let long = d.texts().into_iter().find(|t| t.0.starts_with("Long Name")).unwrap();
+    assert!(long.2.contains_rect(long.1), "the label is cut");
+    let (pos, save) = (d.rect_of("Configure Standard POS Options"), d.rect_of("Save (F2)"));
+    assert!(save.left() - 30.0 > pos.right() || save.top() > pos.bottom() + 6.0, "{pos:?} {save:?}");
+}
+
+#[test]
+fn tax_collected_at_source_is_rounded_up_to_the_rupee() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.item();
+    d.sale();
+    d.down_to_sundry();
+    d.fill(&["tax coll", "1"]);
+    let r = &d.sheet().grids[1].rows[0].c;
+    assert_eq!((r[1].t.as_str(), r[2].t.as_str()), ("1", "7.00"), "{}", d.sheet().grids[0].foot[1].1);
+}
+
+#[test]
+fn sale_and_purchase_bills_offer_their_own_tax_types() {
+    let mut d = Drive::company();
+    for (key, names) in [(Key::F8, ["export-z", "sez-t", "sez-z"].as_slice()), (Key::F9, ["import-t", "local-rcm", "service im", "sez-t"].as_slice())] {
+        for name in names {
+            d.press(key, Modifiers::ALT);
+            d.fill(&["", name]);
+            assert!(d.sheet().text("stype").to_lowercase().starts_with(name), "{name}: {} {}", d.sheet().text("stype"), d.app.msg);
+            d.app.stack.clear();
+        }
+    }
+}
+
+#[test]
+fn a_bill_is_saved_when_the_other_state_warning_is_accepted() {
+    let mut d = Drive::company();
+    d.party("sample customer", "sundry d");
+    d.item();
+    d.party_state("27");
+    d.press(Key::F8, Modifiers::ALT);
+    d.fill(&["", "", "sample c"]);
+    assert!(d.dialog().starts_with("This party is in Maharashtra"), "{}", d.dialog());
+    d.key(Key::Y);
+    d.fill(&["", "sample i", "2", "", "100"]);
+    d.done();
+    d.key(Key::Enter);
+    assert_eq!(d.dialog(), "Save this voucher ?");
+    d.key(Key::Enter);
+    let (kind, inter): (String, i64) = d.app.db.as_ref().unwrap().conn.query_row("SELECT stype,interstate FROM voucher", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or_else(|e| panic!("{e}: {} | {} | {}", d.app.msg, d.at(), if d.app.dlg.is_some() { d.dialog() } else { String::new() }));
+    assert_eq!((kind.as_str(), inter), ("Local-ItemWise", 0));
+}
+
+impl Drive {
+    fn multirate_bill(&mut self) {
+        self.party("sample customer", "sundry d");
+        self.item();
+        self.press(Key::F8, Modifiers::ALT);
+        self.fill(&["", "local-m", "sample c", "", "sample i", "2", "1000", ""]);
+        assert_eq!(self.sheet().text("stype"), "Local-MultiRate", "{} | {} | {}", self.sheet().title, self.at(), self.app.msg);
+    }
+    fn sundries(&mut self) -> Vec<(String, String, String)> {
+        self.sheet().grids[1].rows.iter().filter(|r| !r.c[0].t.is_empty()).map(|r| (r.c[0].t.clone(), r.c[1].t.clone(), r.c[2].t.clone())).collect()
+    }
+    fn bill_total(&mut self) -> String {
+        self.sheet().grids[1].foot.last().unwrap().1.clone()
+    }
+}
+
+fn taxes(rate: &str, amount: &str) -> Vec<(String, String, String)> {
+    ["CGST", "SGST"].iter().map(|n| (n.to_string(), rate.to_string(), amount.to_string())).collect()
+}
+
+#[test]
+fn a_multirate_bill_takes_tax_when_apply_tax_is_clicked() {
+    let mut d = Drive::company();
+    d.multirate_bill();
+    assert_eq!((d.sundries(), d.bill_total()), (vec![], "2,000.00".to_string()));
+    let at = d.shown().into_iter().find(|t| t.0 == "Apply Tax - F4").expect("no Apply Tax button").1;
+    d.click(at.x, at.y);
+    assert_eq!((d.sundries(), d.bill_total()), (taxes("9", "180.00"), "2,360.00".to_string()), "{}", d.app.msg);
+}
+
+#[test]
+fn choosing_cgst_in_the_bill_sundry_list_applies_the_tax_and_f9_takes_it_off() {
+    let mut d = Drive::company();
+    d.multirate_bill();
+    d.down_to_sundry();
+    d.fill(&["igst"]);
+    assert_eq!(d.app.msg, "This is a Local type bill, so it takes CGST and SGST");
+    d.key(Key::Escape);
+    assert!(d.app.dlg.is_none() && d.at() == "1:0:0", "{} {} {:?}", d.at(), d.dialog(), d.sheet().edit);
+    d.text("cgst");
+    d.key(Key::Enter);
+    assert_eq!(d.sundries(), taxes("9", "180.00"), "{} | {} | {}", d.app.msg, d.at(), d.dialog());
+    d.key(Key::ArrowUp);
+    d.key(Key::F9);
+    assert_eq!((d.sundries(), d.bill_total()), (vec![], "2,000.00".to_string()), "{}", d.app.msg);
+}
+
+#[test]
+fn saving_a_multirate_bill_without_tax_asks_first_and_can_go_on() {
+    let mut d = Drive::company();
+    d.multirate_bill();
+    d.done();
+    let asked = "No Tax has been charged for Item (Sample item) rated 9% at SrNo : 1\nWould you like to continue ?";
+    assert_eq!(d.dialog(), asked, "{}", d.at());
+    d.key(Key::Enter);
+    assert!(d.app.dlg.is_none(), "No is the default");
+    d.done();
+    d.key(Key::Y);
+    d.key(Key::Enter);
+    assert!(d.dialog().ends_with("Save this voucher ?"), "{}", d.dialog());
+    d.key(Key::Enter);
+    let saved: (i64, i64) = d.app.db.as_ref().unwrap().conn.query_row("SELECT total,(SELECT sum(tax) FROM voucher_item) FROM voucher", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap_or_else(|e| panic!("{e}: {}", d.app.msg));
+    assert_eq!(saved, (200_000, 0));
+}
+
+#[test]
+fn a_saved_multirate_bill_opens_with_its_tax_lines() {
+    let mut d = Drive::company();
+    d.multirate_bill();
+    d.key(Key::F4);
+    d.done();
+    d.key(Key::Enter);
+    assert!(d.dialog().ends_with("Save this voucher ?"), "{}", d.dialog());
+    d.key(Key::Enter);
+    d.app.stack.clear();
+    d.app.dlg = None;
+    d.press(Key::F8, Modifiers::ALT);
+    d.key(Key::F5);
+    d.key(Key::Enter);
+    assert!(d.sheet().id > 0, "{}", d.app.msg);
+    assert_eq!((d.sundries(), d.bill_total()), (taxes("9", "180.00"), "2,360.00".to_string()));
 }

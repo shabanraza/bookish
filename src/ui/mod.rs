@@ -5,6 +5,7 @@ pub mod forms;
 pub mod icons;
 pub mod menu;
 pub mod pick;
+pub mod series;
 pub mod sheet;
 pub mod tds;
 
@@ -73,6 +74,7 @@ pub struct Tab {
 pub enum Screen {
     Sheet(Box<Sheet>),
     Tab(Box<Tab>),
+    Series(Box<series::Picker>),
     Keys,
 }
 
@@ -96,6 +98,7 @@ pub enum Do {
     Serials,
     Activate,
     TdsDefaults,
+    Untaxed,
     TdsCalc(usize, bool),
     TdsSkip(usize, bool),
     DeleteVoucher(i64),
@@ -177,6 +180,9 @@ pub struct App {
     expanded: BTreeSet<(usize, usize)>,
     cur: usize,
     menu_moved: bool,
+    peek: bool,
+    bar: Rect,
+    drop: Rect,
     last: HashMap<&'static str, Sheet>,
     clip: Option<Sheet>,
     exit: bool,
@@ -191,7 +197,6 @@ const BAR: Color32 = Color32::from_rgb(18, 63, 61);
 const SOFT: Color32 = Color32::from_rgb(112, 152, 148);
 const MENU_W: f32 = 300.0;
 const HEAD: f32 = 36.0;
-const FIXED_FROM: f32 = 1280.0;
 const TABLE_WIDE: f32 = 880.0;
 const GUTTER: f32 = 20.0;
 const VOUCHER_WIDE: f32 = 1106.0;
@@ -203,12 +208,13 @@ const PALE: Color32 = Color32::from_rgb(230, 237, 238);
 const SCREEN_FILE: &str = "Screen Settings.txt";
 const WRONG: Color32 = Color32::from_rgb(170, 30, 20);
 const TITLE: Color32 = Color32::from_rgb(15, 118, 110);
-const PANEL: Color32 = Color32::from_rgb(250, 251, 253);
 const PLANNED: Color32 = Color32::from_rgb(150, 152, 158);
 
 fn tint(s: &Screen) -> Color32 {
     let c = Color32::from_rgb;
     match s {
+        Screen::Series(_) => series::PAGE,
+        Screen::Sheet(s) if s.what == What::Counter => series::PAGE,
         Screen::Sheet(s) => match s.what {
             What::Voucher(v) => match v.kind() {
                 _ if v.has_party() && v.is_sale() => c(228, 238, 250),
@@ -252,7 +258,7 @@ impl App {
         let kept = std::fs::read_to_string(dir.join(SCREEN_FILE)).map_or(true, |t| !t.contains("Menu=N"));
         let mut a = App {
             dir, db: None, user: None, locked: None, stack: vec![], dlg: None, held: None, msg: String::new(), good: String::new(), toast: Default::default(), today, vdate: today, quiet: false, picked: None, last_file: PathBuf::new(), menu_open: kept, menu_kept: kept, section: 1, nodes,
-            expanded: BTreeSet::new(), cur: 0, menu_moved: false, last: HashMap::new(), clip: None, exit: false, next: None, wrong: String::new(), answered: None,
+            expanded: BTreeSet::new(), cur: 0, menu_moved: false, peek: false, bar: Rect::NOTHING, drop: Rect::NOTHING, last: HashMap::new(), clip: None, exit: false, next: None, wrong: String::new(), answered: None,
         };
         a.run(vec![Cmd::Act(Act::Companies)]);
         Ok(a)
@@ -591,7 +597,7 @@ impl App {
                 self.db()?;
                 sheet(pick_list(PickFor::Fifo(recv), "Generate Report for", &["All Parties", "One Party"]))
             }
-            Act::Counter => sheet(forms::counter_sheet(self.db()?)?),
+            Act::Counter => Ok(vec![Cmd::Push(Screen::Series(Box::new(self.series_picker()?)))]),
             Act::UserAdd if self.db()?.users()?.is_empty() => Ok(vec![Cmd::Ask(Dialog { title: "Can't Add User !!".into(), text: "You are not allowed to Add User as 'User Authentication' has been disabled.".into(), btns: vec![("OK", Do::Nothing)], sel: 0 })]),
             Act::UserAdd => sheet(users::user_sheet(None)),
             Act::UserModify if self.db()?.users()?.is_empty() => sheet(users::auth_sheet(self.db()?)?),
@@ -1158,6 +1164,10 @@ impl App {
                         return Ok(());
                     }
                 }
+                if let (false, Some(text)) = (s.due_seen, forms::untaxed(s)) {
+                    self.dlg = Some(ask("Invalid Tax Type !", text, Do::Untaxed, false));
+                    return Ok(());
+                }
                 if v.kind() == Kind::Invoice && !s.due_seen && matches!(v, VType::Sales | VType::Purchase) {
                     if d.party_id == 0 || d.lines.is_empty() {
                         return Err("Select the party and enter at least one item".into());
@@ -1488,6 +1498,10 @@ impl App {
                 self.msg = "Options saved".into();
                 self.good.clone_from(&self.msg);
             }
+            What::Counter if s.text("vtype") != VType::Sales.code() => {
+                self.msg = "Voucher configuration saved".into();
+                self.good.clone_from(&self.msg);
+            }
             What::Counter => {
                 db.set_counter(s.pick_id("series"), (s.text("pos") == "Y").then(|| s.pick_id("posparty")))?;
                 db.set_asks_transport(s.pick_id("series"), s.text("transport") == "Y")?;
@@ -1599,6 +1613,12 @@ impl App {
             Do::Answered(n) => {
                 if let Some(s) = self.top_sheet() {
                     s.answered = n;
+                }
+                self.one(Cmd::Save)?;
+            }
+            Do::Untaxed => {
+                if let Some(s) = self.top_sheet() {
+                    s.untaxed_ok = true;
                 }
                 self.one(Cmd::Save)?;
             }
@@ -1806,7 +1826,7 @@ impl App {
                 return Some(vec![]);
             }
             let n = [Key::A, Key::T, Key::D, Key::P, Key::H, Key::F].iter().position(|x| *x == k)?;
-            (self.section, self.cur, self.menu_open) = (n, 0, true);
+            (self.section, self.cur, self.menu_open, self.peek) = (n, 0, true, false);
             return Some(vec![]);
         }
         if m.ctrl || m.alt {
@@ -1844,6 +1864,7 @@ impl App {
     pub fn toggle_menu(&mut self) {
         self.menu_open = !self.menu_open;
         self.menu_moved = true;
+        self.peek = false;
         if self.stack.is_empty() {
             self.menu_kept = self.menu_open;
             let _ = std::fs::write(self.dir.join(SCREEN_FILE), if self.menu_kept { "Menu=Y\r\n" } else { "Menu=N\r\n" });
@@ -1852,6 +1873,10 @@ impl App {
 
     pub fn menu_shown(&self) -> bool {
         self.menu_open
+    }
+
+    pub fn menu_rect(&self) -> Rect {
+        self.drop
     }
 
     fn visible(&self) -> Vec<usize> {
@@ -2288,6 +2313,10 @@ impl App {
                 self.write_open("Exports", &format!("Sample {}", kind.title()), "xlsx", kind.sample()?)?;
                 Ok(vec![Cmd::Note(format!("{}. Fill it in, save it, then press F4 to choose it", self.msg))])
             }
+            Key::F4 if matches!(s.what, What::Voucher(v) if forms::manual_tax(v, s.text("stype"))) && !matches!(s.pos, Pos::Head(i) if s.head[i].key == "narr") => {
+                self.db.as_ref().map_or(Ok(()), |db| forms::apply_tax(db, s))?;
+                Ok(vec![])
+            }
             Key::F4 => {
                 if !matches!(s.pos, Pos::Head(i) if s.head[i].key == "narr") {
                     return Err("F4 shows standard narrations in the Narration field".into());
@@ -2351,6 +2380,9 @@ impl App {
                     s.grids[g].rows[r].c.iter_mut().skip(1).for_each(|c| c.t.clear());
                     s.dirty = true;
                 } else if let Pos::Cell(g, r, _) = s.pos {
+                    if s.grids[g].rows[r].tax {
+                        s.taxed = false;
+                    }
                     let grid = &mut s.grids[g];
                     if grid.rows.len() > 1 { grid.rows.remove(r); } else { grid.rows[0] = grid.blank(); }
                     let r = r.min(grid.rows.len() - 1);
@@ -2761,9 +2793,10 @@ impl App {
                         Some(Screen::Sheet(_)) => self.sheet_key(key),
                         Some(Screen::Tab(_)) => self.tab_key(key, modifiers),
                         Some(Screen::Keys) if key == Key::Escape => vec![Cmd::Pop],
+                        Some(Screen::Series(_)) => self.series_key(key),
                         None if key == Key::Escape => vec![Cmd::Ask(self.ask_exit())],
                         None if matches!(key, Key::ArrowDown | Key::ArrowUp | Key::Enter | Key::Home | Key::End) => {
-                            (self.menu_open, self.menu_moved) = (true, true);
+                            (self.menu_open, self.menu_moved, self.peek) = (true, true, false);
                             vec![]
                         }
                         _ => vec![],
@@ -2856,40 +2889,59 @@ impl App {
         }
         self.bars(ctx);
         let mut cmds = vec![];
-        let width = ctx.screen_rect().width();
-        let fixed = width >= FIXED_FROM;
-        let side = if width >= 1340.0 { MENU_W } else if fixed { 260.0 } else { 0.0 };
-        if fixed {
-            egui::SidePanel::left("menu").exact_width(side).resizable(false).show_separator_line(false).frame(egui::Frame::NONE.fill(PANEL).inner_margin(8.0)).show(ctx, |ui| {
-                let r = ui.max_rect().expand(8.0);
-                ui.painter().with_clip_rect(r).vline(r.right() - 0.5, r.y_range(), (1.0, LINE));
-                self.draw_menu(ui, &mut cmds);
+        let open = self.menu_open;
+        let (mut left, mut head) = (0.0, None);
+        let bar = egui::TopBottomPanel::top("menubar").exact_height(HEAD).show_separator_line(false).frame(egui::Frame::NONE.fill(Color32::WHITE)).show(ctx, |ui| {
+            let r = ui.max_rect();
+            ui.painter().hline(r.x_range(), r.bottom() - 0.5, (1.0, LINE));
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.horizontal_centered(|ui| {
+                ui.add_space(6.0);
+                for (i, (title, _)) in menu::SECTIONS.iter().enumerate() {
+                    let (r, resp) = menu_head(ui, title, i == self.section && self.menu_open);
+                    let moved = resp.hovered() && ui.input(|x| x.pointer.delta() != egui::Vec2::ZERO);
+                    if self.dlg.is_none() && (resp.clicked() || moved) {
+                        head = Some((i, resp.clicked()));
+                    }
+                    if i == self.section {
+                        left = r.left();
+                    }
+                }
+                if menu_head(ui, "Exit (Esc)", false).1.clicked() && self.dlg.is_none() {
+                    cmds.push(Cmd::Ask(self.ask_exit()));
+                }
             });
+        });
+        self.bar = bar.response.rect;
+        if let Some((i, clicked)) = head {
+            self.peek = !clicked && (self.peek || !self.menu_open);
+            self.menu_open = true;
+            if i != self.section {
+                (self.section, self.cur) = (i, 0);
+                ctx.request_repaint();
+            }
         }
         let page = ctx.available_rect();
-        let open = self.menu_open;
-        let over = if fixed { 0.0 } else { MENU_W };
-        let beside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| page.contains(p) && p.x > page.left() + over));
-        if beside && fixed && self.dlg.is_none() && !self.stack.is_empty() {
+        let beside = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|p| page.contains(p) && !(open && self.drop.contains(p))));
+        if beside && self.dlg.is_none() && !self.stack.is_empty() {
             self.menu_open = false;
         }
         let fill = self.stack.iter().rfind(|s| !matches!(s, Screen::Sheet(x) if x.overlay())).map_or(Color32::from_rgb(236, 238, 243), tint);
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill).inner_margin(if fixed { 12.0 } else { 6.0 })).show(ctx, |ui| self.draw_main(ui, &mut cmds));
-        if !fixed && open && beside && self.dlg.is_none() && !self.stack.is_empty() {
-            self.menu_open = false;
-        }
-        if !fixed && open && self.menu_open {
-            egui::Area::new("float".into()).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
-                let r = Rect::from_min_size(page.min, egui::vec2(MENU_W, page.height()));
-                ui.allocate_rect(r, Sense::click_and_drag());
-                for n in 1..8 {
-                    ui.painter().vline(r.right() + n as f32, r.y_range(), (1.0, Color32::from_black_alpha(40 - 5 * n)));
-                }
-                ui.painter().rect_filled(r, 0.0, PANEL);
-                let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
-                inside.set_clip_rect(r);
-                self.draw_menu(&mut inside, &mut cmds);
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(fill).inner_margin(if page.width() < 1280.0 { 6.0 } else { 12.0 })).show(ctx, |ui| self.draw_main(ui, &mut cmds));
+        if self.menu_open {
+            let x = left.min(page.right() - MENU_W).max(page.left());
+            let shown = egui::Area::new("drop".into()).order(egui::Order::Middle).fixed_pos(egui::pos2(x, page.top())).constrain(false).show(ctx, |ui| {
+                egui::Frame::NONE.fill(Color32::WHITE).stroke((1.0, BORDER)).shadow(egui::Shadow { offset: [2, 4], blur: 10, spread: 0, color: Color32::from_black_alpha(40) }).inner_margin(6.0).show(ui, |ui| {
+                    ui.set_width(MENU_W - 14.0);
+                    self.draw_menu(ui, page.height() - 24.0, &mut cmds);
+                });
             });
+            self.drop = shown.response.rect;
+            let away = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| !self.bar.contains(p) && !self.drop.expand(12.0).contains(p));
+            if self.peek && away && (!self.stack.is_empty() || !self.menu_kept) {
+                self.menu_open = false;
+                ctx.request_repaint();
+            }
         }
         self.draw_toast(ctx, page);
         self.draw_wrong(ctx);
@@ -2918,14 +2970,6 @@ impl App {
         egui::TopBottomPanel::top("top").exact_height(46.0).frame(egui::Frame::NONE.fill(BAR).inner_margin(4.0)).show(ctx, |ui| {
             ui.spacing_mut().button_padding = egui::vec2(16.0, 8.0);
             ui.horizontal_centered(|ui| {
-                if ctx.screen_rect().width() < FIXED_FROM {
-                    let r = ui.add_sized([104.0, 36.0], egui::Button::new(white("      Menu")).fill(if self.menu_open { TITLE } else { BAR }).stroke((1.0, Color32::WHITE)));
-                    sheet::hover(ui, &r);
-                    icons::draw(ui, Rect::from_min_size(r.rect.min + egui::vec2(12.0, 9.0), egui::vec2(18.0, 18.0)), icons::BARS, Color32::WHITE);
-                    if r.on_hover_text("Open or hide the menu (Ctrl + Alt + M)").clicked() && self.dlg.is_none() {
-                        self.toggle_menu();
-                    }
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let keys: &[(&str, Key)] = match self.stack.last() {
                         _ if self.menu_open => &[],
@@ -2942,7 +2986,11 @@ impl App {
                         Some(Screen::Tab(_)) => &[("Search - F3", Key::F3), ("Export - [E]", Key::E), ("Refresh - [R]", Key::R), ("Print - [P]", Key::P)],
                         _ => &[],
                     };
-                    for (n, k) in keys {
+                    let tax: &[(&str, Key)] = match self.stack.last() {
+                        Some(Screen::Sheet(s)) if !self.menu_open && !s.cancelled && matches!(s.what, What::Voucher(v) if forms::manual_tax(v, s.text("stype"))) => &[("Apply Tax - F4", Key::F4)],
+                        _ => &[],
+                    };
+                    for (n, k) in keys.iter().chain(tax) {
                         if button(ui, None, egui::Button::new(white(n)).fill(BAR).stroke((1.0, Color32::WHITE))) {
                             press = Some(*k);
                         }
@@ -2987,6 +3035,7 @@ impl App {
                 What::Import(_) => "[ Esc - Quit ]  [ F4 - Choose File ]  [ F5 - Sample Sheet ]  [ F2 - Check the File ]",
                 _ => "[ Esc - Quit ]  [ F2 - Done ]",
             },
+            Some(Screen::Series(_)) => "[ Esc - Quit ]   [ Up / Down - Move ]   [ Enter - Open ]",
             Some(Screen::Tab(t)) if t.view == View::Companies => "[ Enter - Open ]  [ N - New Company ]  [ B - Restore Backup ]  [ Esc - Quit ]",
             Some(Screen::Tab(t)) if matches!(t.view, View::Import(_)) => "[ Esc - Back ]  [ F2 - Save ]  [ R - Check Again ]  [ E - Export This List ]  [ F3 - Search ]",
             Some(Screen::Tab(t)) if t.view == View::Backups => "[ Esc - Back ]  [ Enter - Restore ]  [ F3 - Search ]",
@@ -3034,22 +3083,13 @@ impl App {
         }
     }
 
-    fn draw_menu(&mut self, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
+    fn draw_menu(&mut self, ui: &mut Ui, h: f32, cmds: &mut Vec<Cmd>) {
         let vis = self.visible();
         if !vis.contains(&self.cur) {
             self.cur = vis.iter().copied().find(|v| !self.nodes[self.section][*v].name.is_empty()).unwrap_or(0);
         }
-        let n = menu::SECTIONS.len();
-        let (free, mut to) = (self.dlg.is_none(), None);
-        for (i, (title, _)) in menu::SECTIONS.iter().enumerate() {
-            if menu_head(ui, title, i == self.section) && free {
-                (to, self.menu_open) = (Some(i), true);
-            }
-            if i != self.section {
-                continue;
-            }
-            let h = (ui.available_height() - (n - i) as f32 * (HEAD + ui.spacing().item_spacing.y)).max(96.0);
-            egui::ScrollArea::vertical().id_salt(("tree", i)).max_height(h).min_scrolled_height(h).auto_shrink([false, false]).show(ui, |ui| {
+        let (free, i) = (self.dlg.is_none(), self.section);
+            egui::ScrollArea::vertical().id_salt(("tree", i)).max_height(h).min_scrolled_height(h).auto_shrink([false, true]).show(ui, |ui| {
                 if vis.is_empty() {
                     ui.label("Nothing here yet.");
                 }
@@ -3096,13 +3136,108 @@ impl App {
                 }
             });
             self.menu_moved = false;
+    }
+
+    fn series_picker(&mut self) -> Res<series::Picker> {
+        self.db()?;
+        let mut off = None;
+        let mut types = vec![];
+        for n in &self.nodes[1] {
+            if off.is_some_and(|d| n.depth > d) {
+                continue;
+            }
+            off = (!n.flag.is_empty() && !self.db.as_ref().is_some_and(|d| d.option(n.flag))).then_some(n.depth);
+            if let (None, Some(Act::Voucher(v, Op::Add))) = (off, n.act) {
+                types.push(v);
+            }
         }
-        if let Some(i) = to.filter(|i| *i != self.section) {
-            (self.section, self.cur) = (i, 0);
-            ui.ctx().request_repaint();
+        Ok(series::Picker { types, ..Default::default() })
+    }
+
+    fn series_rows(&mut self) {
+        let Some(db) = &self.db else { return };
+        let all = db.all_series().unwrap_or_default();
+        for s in &mut self.stack {
+            let Screen::Series(p) = s else { continue };
+            p.rows.clear();
+            for (kind, v) in p.types.iter().enumerate() {
+                p.rows.push(series::Row { kind, series: None });
+                if p.open.contains(&kind) {
+                    let own = all.iter().filter(|s| s.vtype == *v).map(|s| (s.id, s.name.clone()));
+                    p.rows.extend(std::iter::once((0, "Main".to_string())).chain(own).map(|s| series::Row { kind, series: Some(s) }));
+                }
+            }
+            p.cur = p.cur.min(p.rows.len().saturating_sub(1));
         }
-        if menu_head(ui, "Exit (Esc)", false) && free {
-            cmds.push(Cmd::Ask(self.ask_exit()));
+    }
+
+    fn series_key(&mut self, k: Key) -> Vec<Cmd> {
+        use series::Btn;
+        self.series_rows();
+        let Some(Screen::Series(p)) = self.stack.last_mut() else { return vec![] };
+        let press = match k {
+            Key::Escape | Key::Q => Btn::Quit,
+            Key::A => Btn::Add,
+            Key::M => Btn::Modify,
+            Key::D => Btn::Delete,
+            Key::N => Btn::Numbering,
+            Key::C => Btn::Configure,
+            Key::Enter if p.chosen().is_some() => Btn::Configure,
+            _ => {
+                match k {
+                    Key::ArrowDown => p.cur = (p.cur + 1).min(p.rows.len().saturating_sub(1)),
+                    Key::ArrowUp => p.cur = p.cur.saturating_sub(1),
+                    Key::Enter => p.toggle(),
+                    Key::ArrowRight if p.row().is_some_and(|r| !p.open.contains(&r.kind)) => p.toggle(),
+                    Key::ArrowLeft if p.row().is_some_and(|r| p.open.contains(&r.kind)) => p.toggle(),
+                    _ => {}
+                }
+                self.series_rows();
+                return vec![];
+            }
+        };
+        self.series_press(press)
+    }
+
+    fn series_press(&mut self, b: series::Btn) -> Vec<Cmd> {
+        use series::Btn;
+        let Some(Screen::Series(p)) = self.stack.last() else { return vec![] };
+        if !p.allows(b) {
+            return vec![];
+        }
+        let vtype = p.row().map(|r| p.types[r.kind]);
+        let chosen = p.chosen();
+        let place = |v: VType| VType::ALL.iter().position(|x| *x == v).unwrap_or(0) as i64;
+        let made = (|| -> Res<Option<Sheet>> {
+            Ok(match (b, chosen, vtype) {
+                (Btn::Add, _, Some(v)) => {
+                    let mut s = forms::master_sheet(self.db()?, Master::Series, 0)?;
+                    s.set("vtype", place(v) + 1, v.title());
+                    Some(s)
+                }
+                (Btn::Modify | Btn::Delete | Btn::Numbering, Some((v, id, _)), _) => {
+                    let id = if id == 0 { -place(v) - 1 } else { id };
+                    let mut s = forms::master_sheet(self.db()?, Master::Series, id)?;
+                    if b == Btn::Numbering {
+                        s.pos = s.head.iter().position(|f| f.key == "numbering").map_or(s.pos, Pos::Head);
+                    }
+                    Some(s)
+                }
+                (Btn::Configure, Some((v, id, name)), _) => Some(forms::counter_sheet(self.db()?, v, id, &name)?),
+                _ => None,
+            })
+        })();
+        match made {
+            _ if b == Btn::Quit => vec![Cmd::Pop],
+            Ok(Some(s)) => {
+                self.stack.push(Screen::Sheet(Box::new(s)));
+                if b == Btn::Delete {
+                    self.event(Event::Key { key: Key::F8, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+                }
+                vec![]
+            }
+            Ok(None) => vec![],
+            Err(e) => vec![Cmd::Msg(e)],
         }
     }
 
@@ -3137,6 +3272,8 @@ impl App {
             return;
         };
         let top = self.stack.len() - 1;
+        let mut click_series = None;
+        self.series_rows();
         for i in base..=top {
             let on = i == top && !covered;
             let live = i == top && self.dlg.is_none();
@@ -3144,6 +3281,21 @@ impl App {
             let mut click = None;
             match &mut self.stack[i] {
                 Screen::Keys => draw_keys(ui),
+                Screen::Series(p) => {
+                    let hit = series::draw(ui, p);
+                    match hit.filter(|_| live) {
+                        Some(series::Hit::Row(n)) => {
+                            self.menu_open = false;
+                            p.cur = n;
+                            p.toggle();
+                        }
+                        Some(series::Hit::Press(b)) => {
+                            self.menu_open = false;
+                            click_series = Some(b);
+                        }
+                        None => {}
+                    }
+                }
                 Screen::Tab(t) => {
                     if let Some(double) = draw_tab(ui, t, live) {
                         self.menu_open = false;
@@ -3240,13 +3392,16 @@ impl App {
                         start + (left.min(right) + right) / 2.0
                     });
                     let mid = Rect::from_center_size(egui::pos2(across.unwrap_or(start + 400.0).max(area.left() + 145.0), area.top() + 10.0), egui::vec2(290.0, 22.0));
-                    ui.painter().rect_filled(mid, 2.0, TITLE);
+                    ui.painter().rect_filled(mid, 2.0, if s.what == What::Counter { series::BADGE } else { TITLE });
                     ui.painter().text(mid.center(), egui::Align2::CENTER_CENTER, &s.title, FontId::proportional(14.0), Color32::WHITE);
                     let o = egui::pos2(start, area.top() + 28.0);
                     if matches!(s.what, What::Voucher(_)) {
                         for (x, y, w, t) in [(8.0, 43.0, 780.0, &s.note), (280.0, 0.0, 52.0, &s.day), (388.0, 0.0, 130.0, &s.next_no)] {
                             sheet::text(ui, Rect::from_min_size(o + egui::vec2(x, y * tall), egui::vec2(w, ROW * tall)), t, TITLE, false, false, Sense::hover());
                         }
+                    }
+                    if s.what == What::Counter {
+                        ui.painter().text(egui::pos2(mid.center().x, o.y + 4.0), egui::Align2::CENTER_CENTER, &s.note, FontId::proportional(13.0), series::MAROON);
                     }
                     let mut y = o.y;
                     for (t, body) in &s.info {
@@ -3286,7 +3441,8 @@ impl App {
                         x = (c - (btns.len() as f32 * 120.0 - 8.0) / 2.0).max(o.x);
                     }
                     for (n, k) in btns {
-                        if put_button(ui, Rect::from_min_size(egui::pos2(x, o.y + bottom * tall), egui::vec2(112.0, 32.0)), n) && live {
+                        let at = if s.what == What::Counter { egui::pos2(x + 340.0, o.y + 505.0 * tall) } else { egui::pos2(x, o.y + bottom * tall) };
+                        if put_button(ui, Rect::from_min_size(at, egui::vec2(112.0, 32.0)), n) && live {
                             pressed = Some(k);
                         }
                         x += 120.0;
@@ -3310,6 +3466,9 @@ impl App {
             if cmds.len() > sent {
                 self.menu_open = false;
             }
+        }
+        if let Some(b) = click_series {
+            cmds.extend(self.series_press(b));
         }
     }
 
@@ -3587,16 +3746,20 @@ impl App {
     }
 }
 
-fn menu_head(ui: &mut Ui, title: &str, open: bool) -> bool {
-    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEAD), Sense::click());
-    let c = if open { Color32::WHITE } else { INK };
-    ui.painter().rect_filled(r, 4.0, if open { TITLE } else { Color32::from_rgb(230, 234, 241) });
-    icons::draw(ui, Rect::from_center_size(r.left_center() + egui::vec2(18.0, 0.0), egui::vec2(18.0, 18.0)), icons::of(title), c);
+fn menu_head(ui: &mut Ui, title: &str, open: bool) -> (Rect, egui::Response) {
     let (name, key) = title.split_once(" (").unwrap_or((title, ""));
-    ui.painter().text(r.left_center() + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(14.0), c);
-    ui.painter().text(r.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, key.trim_end_matches(')'), FontId::proportional(11.0), if open { Color32::WHITE } else { BORDER });
+    let c = if open { Color32::WHITE } else { INK };
+    let galley = ui.painter().layout_no_wrap(name.to_string(), FontId::proportional(14.0), c);
+    let first = ui.painter().layout_no_wrap(name.chars().take(1).collect(), FontId::proportional(14.0), c).size().x;
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 28.0, HEAD - 6.0), Sense::click());
+    if open {
+        ui.painter().rect_filled(r, 4.0, TITLE);
+    }
+    let at = r.center() - galley.size() / 2.0;
+    ui.painter().hline(at.x..=at.x + first, at.y + galley.size().y - 1.0, (1.0, c));
+    ui.painter().galley(at, galley, c);
     sheet::hover(ui, &resp);
-    resp.clicked()
+    (r, resp.on_hover_text(key.trim_end_matches(')')))
 }
 
 fn put_button(ui: &mut Ui, at: Rect, name: &str) -> bool {
